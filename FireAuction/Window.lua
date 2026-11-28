@@ -29,6 +29,14 @@ local SORTS = {
 }
 local sortIndex = 1
 
+-- Sorts other addons add (FireAuction.AddSort): { key, label, help,
+-- value = fn(itemID, house) -> copper or nil, detail = fn(itemID, house) ->
+-- a line for the item's details or nil }. They list the items with a value,
+-- highest first.
+function Window.AddSort(s)
+	SORTS[#SORTS + 1] = s
+end
+
 -- Which auction house's prices the window shows: "faction" or "neutral" if
 -- switched, else nil - the one you're at (your faction's when you aren't).
 local view = nil
@@ -81,6 +89,7 @@ local function BuildResults()
 	local query = search and strtrim(search:GetText() or ""):lower() or ""
 	local sort = SORTS[sortIndex].key
 	local flips = sort == "flip" and (ns.Flip.All(View(), function() Window.Refresh() end) or {})
+	local valueOf = SORTS[sortIndex].value
 	for id, rec in pairs(realm.items) do
 		local name = ns.Data.Name(id, rec)
 		if not name and C_Item and C_Item.RequestLoadItemDataByID then
@@ -93,15 +102,25 @@ local function BuildResults()
 				local f = flips[id]
 				entry.pct = f and f.gain
 			end
-			-- Rising/falling/flip only list items with one - except favorites, which always show.
-			if (sort ~= "rising" and sort ~= "falling" and sort ~= "flip") or entry.pct or entry.fav then
+			if valueOf then
+				local ok, v = ns.SafeCall(valueOf, id, View())
+				entry.score = ok and type(v) == "number" and v or nil
+			end
+			-- Rising/falling/flip and added sorts only list items with one - except favorites, which always show.
+			if (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
+				or entry.pct or entry.score or entry.fav then
 				results[#results + 1] = entry
 			end
 		end
 	end
 	table.sort(results, function(a, b)
 		if a.fav ~= b.fav then return a.fav end
-		if sort == "flip" then
+		if valueOf then
+			if a.score ~= b.score then
+				if not a.score or not b.score then return a.score ~= nil end
+				return a.score > b.score
+			end
+		elseif sort == "flip" then
 			if a.pct ~= b.pct then
 				if not a.pct or not b.pct then return a.pct ~= nil end
 				return a.pct > b.pct
@@ -131,7 +150,9 @@ local function UpdateRows()
 			row.name:SetText(entry.name)
 			row.name:SetTextColor(QualityColor(entry.id))
 			row.star:SetShown(entry.fav)
-			if entry.pct then
+			if entry.score then
+				row.value:SetText(ns.Money(entry.score))
+			elseif entry.pct then
 				row.value:SetText(ns.Percent(entry.pct))
 			elseif (entry.rec.q or 0) > 0 then
 				row.value:SetText(ns.Money(ns.Data.Market(entry.rec)))
@@ -155,6 +176,8 @@ local function UpdateRows()
 		elseif SORTS[sortIndex].key == "flip" then
 			countText:SetText(ns.Flip.Working(View()) and "Working out flips..."
 				or "No flips yet - it needs scans from a few days.")
+		elseif SORTS[sortIndex].empty then
+			countText:SetText(SORTS[sortIndex].empty .. scanned)
 		else
 			countText:SetText("No matches." .. scanned)
 		end
@@ -654,6 +677,12 @@ local function UpdateDetail()
 		info[#info + 1] = ("Flip: buy at %s, list at %s  |cff999999(sold %d of %d days)|r"):format(
 			ns.Money(flip.buy), ns.Money(flip.list), flip.sold, flip.days)
 	end
+	for _, s in ipairs(SORTS) do
+		if s.detail then
+			local ok, line = ns.SafeCall(s.detail, selected, View())
+			if ok and type(line) == "string" then info[#info + 1] = line end
+		end
+	end
 	local low, high
 	for _, price in pairs(rec.d) do
 		low, high = math.min(low or price, price), math.max(high or price, price)
@@ -823,6 +852,9 @@ local function Build()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("Sort by", 1, 1, 1)
 		GameTooltip:AddLine("Name, price, the biggest price rises / falls over the trend period, or flips: items that dip and come back up within a day.", nil, nil, nil, true)
+		for _, s in ipairs(SORTS) do
+			if s.help then GameTooltip:AddLine(s.label .. ": " .. s.help, nil, nil, nil, true) end
+		end
 		GameTooltip:Show()
 	end)
 	sortButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
