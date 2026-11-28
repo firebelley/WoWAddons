@@ -5,6 +5,15 @@ local _, ns = ...
 
 local CHEAPER = 0.95 -- the lowest gets its own line below this share of the market price
 
+-- What a merchant charges for one (learned at merchants, Crafting.lua). The
+-- game already shows what a vendor pays.
+local function AddVendorCost(tooltip, itemID)
+	if not (ns.db and ns.db.tooltip and ns.db.vendorPrices and itemID) then return end
+	local cost = ns.db.vendorPrices[itemID]
+	if not cost then return end
+	tooltip:AddDoubleLine("Vendor cost", ns.Money(math.floor(cost + 0.5)), 1, 0.82, 0, 1, 1, 1)
+end
+
 local function AddPrice(tooltip, itemID)
 	if not (ns.db and ns.db.tooltip and itemID) then return end
 	local rec = ns.Data.Get(itemID)
@@ -118,6 +127,7 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.Too
 	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
 		if not IsMainTooltip(tooltip) then return end
 		ns.SafeCall(AddCrateCosts, tooltip)
+		ns.SafeCall(AddVendorCost, tooltip, data and data.id)
 		ns.SafeCall(AddPrice, tooltip, data and data.id)
 		ns.SafeCall(ns.Crafting.AddCraftWorth, tooltip, data and data.id)
 	end)
@@ -127,6 +137,7 @@ else
 			local _, link = self:GetItem()
 			local id = link and tonumber(link:match("item:(%d+)"))
 			ns.SafeCall(AddCrateCosts, self)
+			ns.SafeCall(AddVendorCost, self, id)
 			ns.SafeCall(AddPrice, self, id)
 			ns.SafeCall(ns.Crafting.AddCraftWorth, self, id)
 		end)
