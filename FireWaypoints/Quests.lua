@@ -9,13 +9,15 @@
 -- your zone and given the quest; asking it what quest is under a spot tells
 -- whether the spot is inside. A coarse pass over the whole map finds where
 -- the area is; then each row across it (up to 120 rows, at least 3 yards
--- tall) is sampled, and each edge found exactly by halving. It runs a few
--- milliseconds a frame, after your quest or zone changes, and only while
--- you're grouped.
+-- tall) is sampled, and each edge found exactly by halving. The rows are
+-- then turned into outlines (Outlines), simplified to points 2 yards from
+-- the true edge. It runs a few milliseconds a frame, after your quest or
+-- zone changes, and only while you're grouped.
 --
 -- Sending: the whole set each time it changes (addon messages, own prefix):
--- B(egin), per quest Q (what it is) and D (its rows, in parts), E(nd). Each
--- row is sent as the spans inside it, each end as two characters.
+-- B(egin), per quest Q (what it is) and D (its outlines, in parts), E(nd).
+-- Each outline is its corner points, a point as four characters. Whoever
+-- gets them fills the outlines back into thin rows to draw (Decode).
 -- Anyone joining says H(ello) and the others send theirs again.
 local _, ns = ...
 
@@ -28,15 +30,21 @@ local SAMPLES = 64     -- spots tried across each row, before finding its edges
 local MAX_ROWS = 120
 local ROW_YARDS = 3    -- rows at least this tall
 local EDGE_STEPS = 10  -- halvings to find an edge
-local SPAN = 4095      -- a span's ends in 1/4095ths of the area's width (two characters)
+local OUTLINE_YARDS = 2 -- an outline's points may be this far from the edge they stand for
+local SPAN = 4095      -- a point in 1/4095ths of the area's box, each way (two characters)
+local MAX_SHAPES = 60  -- outlines per area
 local BUDGET = 3       -- milliseconds a frame for looking
 local DELAY = 1.5      -- seconds after a change before looking again
-local CHUNK = 200      -- row characters per message
+local CHUNK = 200      -- outline characters per message
 local MAX_TITLE = 80
 local RETRY = 1        -- seconds before trying a message the game wouldn't send again
 local MAX_RETRIES = 60
 local ALPHA = 0.3      -- of the shading
-local MIN_PIXELS = 2   -- thinnest a drawn row may be on screen
+-- A white right triangle (corners at TRI_MARGIN in from three corners of
+-- the texture, the rest clear), stretched into each triangle drawn.
+local TRIANGLE = "Interface\\AddOns\\FireWaypoints\\Triangle.tga"
+local TRI_MARGIN = 3 / 256
+local MASK_ATLAS = "ui-hud-minimap-frame-generic-mask" -- the minimap's own round mask
 local SPOT_YARDS = 40  -- radius of the circle for a quest with no area, just an icon
 local SPOT_TEXTURE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local INTERVAL = 0.05
@@ -52,9 +60,11 @@ function Quests.On() return ns.db ~= nil and ns.db.quests ~= false end
 
 local function Owner(owner) return owner ~= YOU and owner or nil end -- (nil: yours, to ns.OwnerColor)
 
--- New quest areas: the world map redraws (if it's open; the minimap redraws
--- itself 20 times a second).
+-- New quest areas: the world map redraws (if it's open), and the minimap
+-- (which looks 20 times a second) sees the change.
+local version = 0
 local function Redraw()
+	version = version + 1
 	if ns.Map and ns.Map.Refresh then ns.Map.Refresh() end
 end
 
@@ -75,44 +85,194 @@ local function Number(s, i)
 	return hi and lo and hi * 64 + lo
 end
 
--- A quest as sent (id, map, x0, y0, x1, y1 in 1/10000ths of the map, rows,
--- title, data) into what the minimap draws: its box on the map, the height
--- of a row, and the spans inside each row as map positions (runs, and
--- byRow[r] = { from, to, from, to... }). rows 0: no area, just a spot (x0, y0).
--- nil if it doesn't make sense.
+-- Keeps the points of a line (a list of { x, y, ... } in yards) that are more
+-- than tol yards off the line through the ones around them (Douglas-Peucker).
+local function Simplify(points, tol)
+	local n = #points
+	if n <= 2 then return points end
+	local keep, stack = { [1] = true, [n] = true }, { 1, n }
+	while #stack > 0 do
+		local j = table.remove(stack)
+		local i = table.remove(stack)
+		local ax, ay = points[i][1], points[i][2]
+		local dx, dy = points[j][1] - ax, points[j][2] - ay
+		local len = sqrt(dx * dx + dy * dy)
+		local worst, at = 0, nil
+		for k = i + 1, j - 1 do
+			local px, py = points[k][1] - ax, points[k][2] - ay
+			local d = len > 0 and math.abs(px * dy - py * dx) / len or sqrt(px * px + py * py)
+			if d > worst then worst, at = d, k end
+		end
+		if at and worst > tol then
+			keep[at] = true
+			stack[#stack + 1] = i
+			stack[#stack + 1] = at
+			stack[#stack + 1] = at
+			stack[#stack + 1] = j
+		end
+	end
+	local out = {}
+	for k = 1, n do
+		if keep[k] then out[#out + 1] = points[k] end
+	end
+	return out
+end
+
+-- An area's rows (spans[r] = { from, to, from, to... } on the map, row r of
+-- rows, each ch tall, from v0) as outlines: { { u, v }, ... } on the map.
+-- Rows are cut into strips where each row's span joins exactly one span in
+-- the next, and the next joins only it (a plain blob is one strip; a fork or
+-- a hole makes a few); each strip's outline is its left edge down and its
+-- right edge back up, simplified. width, height: the map's size in yards.
+local function Outlines(spans, rows, v0, ch, width, height)
+	local strips = {}
+	local stripOf = {} -- [span start index in the row above] = its strip
+	local above = {}
+	for r = 0, rows - 1 do
+		local row = spans[r] or {}
+		-- How many spans in this row each span above touches, and the reverse.
+		local down, up, link = {}, {}, {}
+		for i = 1, #row, 2 do
+			up[i] = 0
+			for j = 1, #above, 2 do
+				if row[i] < above[j + 1] and above[j] < row[i + 1] then
+					up[i] = up[i] + 1
+					link[i] = j
+					down[j] = (down[j] or 0) + 1
+				end
+			end
+		end
+		local nextOf = {}
+		for i = 1, #row, 2 do
+			local strip = up[i] == 1 and down[link[i]] == 1 and stripOf[link[i]] or nil
+			if not strip then
+				strip = { r0 = r, left = {}, right = {} }
+				strips[#strips + 1] = strip
+			end
+			strip.r1 = r
+			strip.left[#strip.left + 1] = row[i]
+			strip.right[#strip.right + 1] = row[i + 1]
+			nextOf[i] = strip
+		end
+		stripOf, above = nextOf, row
+	end
+	local outlines = {}
+	for _, s in ipairs(strips) do
+		-- Each edge from the top of the strip's first row to the bottom of its last.
+		local function Edge(list)
+			local points = {}
+			local function Add(u, v) points[#points + 1] = { u * width, v * height, u, v } end
+			Add(list[1], v0 + s.r0 * ch)
+			for k, u in ipairs(list) do Add(u, v0 + (s.r0 + k - 0.5) * ch) end
+			Add(list[#list], v0 + (s.r1 + 1) * ch)
+			return Simplify(points, OUTLINE_YARDS)
+		end
+		local left, right = Edge(s.left), Edge(s.right)
+		local outline = {}
+		for _, p in ipairs(left) do outline[#outline + 1] = { p[3], p[4] } end
+		for k = #right, 1, -1 do outline[#outline + 1] = { right[k][3], right[k][4] } end
+		outlines[#outlines + 1] = outline
+	end
+	return outlines
+end
+
+-- An outline (as Outlines makes them: its left edge going down, then its
+-- right edge coming back up) as triangles, added to tris as { u1, v1, u2, v2,
+-- u3, v3 }: between each two heights where either edge has a corner, the band
+-- between the edges is two triangles.
+local function Triangles(poly, tris)
+	local n = #poly
+	local bottom, k = poly[1][2], 1
+	for i = 2, n do
+		if poly[i][2] > bottom then bottom, k = poly[i][2], i end
+	end
+	local left, right = {}, {}
+	for i = 1, k do left[#left + 1] = poly[i] end
+	for i = n, k + 1, -1 do right[#right + 1] = poly[i] end
+	if #left < 2 or #right < 2 then return end
+	-- Where an edge is across at height v (each edge only goes down).
+	local function At(edge, v)
+		for i = 1, #edge - 1 do
+			local a, b = edge[i], edge[i + 1]
+			if v <= b[2] then
+				if b[2] <= a[2] then return b[1] end
+				return a[1] + (v - a[2]) * (b[1] - a[1]) / (b[2] - a[2])
+			end
+		end
+		return edge[#edge][1]
+	end
+	local heights = {}
+	for _, p in ipairs(left) do heights[#heights + 1] = p[2] end
+	for _, p in ipairs(right) do heights[#heights + 1] = p[2] end
+	table.sort(heights)
+	local top = max(left[1][2], right[1][2])
+	local va
+	for _, vb in ipairs(heights) do
+		if vb >= top and (not va or vb - va > 1e-7) then
+			if va then
+				local la, ra, lb, rb = At(left, va), At(right, va), At(left, vb), At(right, vb)
+				if ra > la or rb > lb then
+					tris[#tris + 1] = { la, va, ra, va, lb, vb }
+					tris[#tris + 1] = { ra, va, rb, vb, lb, vb }
+				end
+			end
+			va = vb
+		end
+	end
+end
+
+-- Is the spot (u, v) on a quest's own map inside its area?
+local function InArea(q, u, v)
+	for _, poly in ipairs(q.outlines) do
+		local inside, n = false, #poly
+		local j = n
+		for i = 1, n do
+			local a, b = poly[i], poly[j]
+			if (a[2] > v) ~= (b[2] > v) and u < a[1] + (v - a[2]) * (b[1] - a[1]) / (b[2] - a[2]) then
+				inside = not inside
+			end
+			j = i
+		end
+		if inside then return true end
+	end
+	return false
+end
+
+-- A quest as sent (id, map, x0, y0, x1, y1 in 1/10000ths of the map, shapes,
+-- title, data) into what the map and minimap draw: its box on the map, its
+-- outlines, and those as triangles (see Triangles). shapes 0: no area, just a
+-- spot (x0, y0). nil if it doesn't make sense.
 local function Decode(q)
-	local id, map, rows = q.id, q.map, q.rows
-	if not (id and map and rows) or rows > MAX_ROWS then return nil end
+	local id, map, shapes = q.id, q.map, q.shapes
+	if not (id and map and shapes) or shapes > MAX_SHAPES then return nil end
 	for _, k in ipairs({ "x0", "y0", "x1", "y1" }) do
 		if not q[k] or q[k] < 0 or q[k] > 10000 then return nil end
 	end
 	local quest = { id = id, map = map, title = q.title ~= "" and q.title or nil,
 		x0 = q.x0 / 10000, y0 = q.y0 / 10000, x1 = q.x1 / 10000, y1 = q.y1 / 10000 }
-	if rows == 0 then
+	if shapes == 0 then
 		quest.point = true
 		return quest
 	end
 	if quest.x1 <= quest.x0 or quest.y1 <= quest.y0 then return nil end
-	quest.rows, quest.ch = rows, (quest.y1 - quest.y0) / rows
-	local width = quest.x1 - quest.x0
-	local runs, byRow, r = {}, {}, 0
-	for row in ((q.data or "") .. "."):gmatch("([^%.]*)%.") do
-		if r >= rows then break end
-		for i = 1, #row - 3, 4 do
-			local a, b = Number(row, i), Number(row, i + 2)
-			if a and b and b > a and b <= SPAN then
-				local ua, ub = quest.x0 + width * a / SPAN, quest.x0 + width * b / SPAN
-				runs[#runs + 1] = { r, ua, ub }
-				local list = byRow[r] or {}
-				byRow[r] = list
-				list[#list + 1] = ua
-				list[#list + 1] = ub
+	local w, h = quest.x1 - quest.x0, quest.y1 - quest.y0
+	local outlines = {}
+	for s in ((q.data or "") .. "."):gmatch("([^%.]*)%.") do
+		local poly = {}
+		for i = 1, #s - 3, 4 do
+			local x, y = Number(s, i), Number(s, i + 2)
+			if x and y and x <= SPAN and y <= SPAN then
+				poly[#poly + 1] = { quest.x0 + w * x / SPAN, quest.y0 + h * y / SPAN }
 			end
 		end
-		r = r + 1
+		if #poly >= 3 then outlines[#outlines + 1] = poly end
+		if #outlines >= MAX_SHAPES then break end
 	end
-	if #runs == 0 then return nil end
-	quest.runs, quest.byRow = runs, byRow
+	if #outlines == 0 then return nil end
+	local tris = {}
+	for _, poly in ipairs(outlines) do Triangles(poly, tris) end
+	if #tris == 0 then return nil end
+	quest.outlines, quest.tris = outlines, tris
 	return quest
 end
 
@@ -239,8 +399,7 @@ local function Look(f, id, icon, width, height)
 		end
 		return (out + inside) / 2
 	end
-	local function Code(x) return Chars(max(0, min(SPAN, floor((x - u0) / bw * SPAN + 0.5)))) end
-	local out, spans = {}, 0
+	local spans, count = {}, 0 -- spans[r] = { from, to, ... } on the map
 	for r = 0, rows - 1 do
 		local y = v0 + (r + 0.5) * ch
 		local row, start, was = {}, nil, false
@@ -250,20 +409,31 @@ local function Look(f, id, icon, width, height)
 			if is and not was then
 				start = c == 0 and u0 or Edge(y, x - step, x)
 			elseif was and not is then
-				row[#row + 1] = Code(start) .. Code(Edge(y, x, x - step))
-				spans = spans + 1
+				row[#row + 1] = start
+				row[#row + 1] = Edge(y, x, x - step)
 			end
 			was = is
 		end
 		if was then
-			row[#row + 1] = Code(start) .. Code(u1)
-			spans = spans + 1
+			row[#row + 1] = start
+			row[#row + 1] = u1
 		end
-		out[r + 1] = table.concat(row)
+		spans[r] = row
+		count = count + #row / 2
 	end
-	if spans == 0 then return nil end
-	while out[#out] == "" do out[#out] = nil end
-	return { x0 = bx0, y0 = by0, x1 = bx1, y1 = by1, rows = rows, data = table.concat(out, ".") }
+	if count == 0 then return nil end
+	local outlines = Outlines(spans, rows, v0, ch, width, height)
+	local function Code(v, from, size) return Chars(max(0, min(SPAN, floor((v - from) / size * SPAN + 0.5)))) end
+	local out, points = {}, 0
+	for i = 1, min(#outlines, MAX_SHAPES) do
+		local codes = {}
+		for k, p in ipairs(outlines[i]) do
+			codes[k] = Code(p[1], u0, bw) .. Code(p[2], v0, v1 - v0)
+		end
+		out[i] = table.concat(codes)
+		points = points + #codes
+	end
+	return { x0 = bx0, y0 = by0, x1 = bx1, y1 = by1, shapes = #out, points = points, data = table.concat(out, ".") }
 end
 
 local function Work()
@@ -286,12 +456,13 @@ local function Work()
 		if area then
 			area.id, area.map, area.title = id, map, title
 			found[#found + 1] = area
-			lines[#lines + 1] = ("%s: area, %d rows"):format(name, area.rows)
+			lines[#lines + 1] = ("%s: area, %d point%s (%d characters)"):format(name, area.points,
+				area.points == 1 and "" or "s", #area.data)
 		elseif icons[id] and not done then
 			-- No area to be found, but there's an icon: that spot.
 			local x, y = Round(icons[id][1]), Round(icons[id][2])
 			found[#found + 1] = { id = id, map = map, title = title, x0 = x, y0 = y, x1 = x, y1 = y,
-				rows = 0, data = "" }
+				shapes = 0, data = "" }
 			lines[#lines + 1] = name .. ": spot only"
 		else
 			lines[#lines + 1] = name .. (done and ": done" or ": nothing in this zone")
@@ -353,7 +524,7 @@ local function Messages(found)
 	for _, q in ipairs(found) do
 		local chunks = {}
 		for i = 1, #q.data, CHUNK do chunks[#chunks + 1] = q.data:sub(i, i + CHUNK - 1) end
-		local head = ("%d\t%d\t%d\t%d\t%d\t%d\t%d"):format(q.id, q.map, q.x0, q.y0, q.x1, q.y1, q.rows)
+		local head = ("%d\t%d\t%d\t%d\t%d\t%d\t%d"):format(q.id, q.map, q.x0, q.y0, q.x1, q.y1, q.shapes)
 		out[#out + 1] = ("Q\t%d\t%s\t%d\t%s"):format(seq, head, #chunks, q.title)
 		for i, chunk in ipairs(chunks) do out[#out + 1] = ("D\t%d\t%d\t%d\t%s"):format(seq, q.id, i, chunk) end
 		key[#key + 1] = head .. "\t" .. q.title .. "\t" .. q.data
@@ -474,11 +645,11 @@ local function OnMessage(prefix, text, channel, sender)
 	local set = incoming[from]
 	if not set or set.seq ~= seq then return end
 	if kind == "Q" then
-		local id, map, x0, y0, x1, y1, rows, parts, title = strsplit("\t", rest)
+		local id, map, x0, y0, x1, y1, shapes, parts, title = strsplit("\t", rest)
 		id = tonumber(id)
 		if not id then return end
 		set.quests[id] = { id = id, map = tonumber(map), x0 = tonumber(x0), y0 = tonumber(y0), x1 = tonumber(x1),
-			y1 = tonumber(y1), rows = tonumber(rows), parts = tonumber(parts) or 0,
+			y1 = tonumber(y1), shapes = tonumber(shapes), parts = tonumber(parts) or 0,
 			title = title or "", chunks = {} }
 	elseif kind == "D" then
 		local id, part, data = strsplit("\t", rest)
@@ -532,17 +703,17 @@ function Quests.Changed()
 end
 
 ---------------------------------------------------------------------------
--- The minimap: each row is a thick line in the owner's color, so it turns
--- with a rotating minimap, cut off at the minimap's edge. Drawn on the
--- minimap's border frame, under the border ring (which hides where the lines
--- end), and under the pins and guild dots. Hovering adds the quest to the
--- game's minimap tooltip.
+-- The minimap: each area's triangles in the owner's color (turned with a
+-- rotating minimap), cut to the minimap's round shape by its own mask. Drawn
+-- on the minimap's border frame, under the border ring, and under the pins
+-- and guild dots. Hovering adds the quest to the game's minimap tooltip.
 ---------------------------------------------------------------------------
 
 local layer -- runs the drawing
-local art   -- what the lines are drawn on: the border frame, else layer
+local art   -- what the triangles are drawn on: the border frame, else layer
+local mask  -- the minimap's round shape
 local hooked -- the game's minimap tooltip gets the quests added to it
-local lines, spots, drawn = {}, {}, {}
+local tris, spots, drawn = {}, {}, {}
 
 -- A map's place in the world: its continent, the world position of its top
 -- left corner (north, west), and how far north and west one whole map width
@@ -566,31 +737,48 @@ local function World(map)
 	return w or nil
 end
 
--- The part of the line a-b inside the circle of radius r around the centre.
-local function Clip(ax, ay, bx, by, r)
-	local dx, dy = bx - ax, by - ay
-	local a = dx * dx + dy * dy
-	if a < 1e-6 then return nil end
-	local b = 2 * (ax * dx + ay * dy)
-	local c = ax * ax + ay * ay - r * r
-	local disc = b * b - 4 * a * c
-	if disc <= 0 then return nil end
-	local s = sqrt(disc)
-	local t0, t1 = (-b - s) / (2 * a), (-b + s) / (2 * a)
-	if t0 < 0 then t0 = 0 end
-	if t1 > 1 then t1 = 1 end
-	if t1 <= t0 then return nil end
-	return ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1
+-- Stretches the triangle texture t into the triangle a, b, c (offsets from
+-- point on rel, y up): t covers the triangle's box, and its texture
+-- coordinates are turned so the texture's triangle lands on a, b, c.
+-- False if the triangle is too thin to draw.
+local function PlaceTriangle(t, rel, point, ax, ay, bx, by, cx, cy)
+	local left, right = min(ax, bx, cx), max(ax, bx, cx)
+	local bottom, top = min(ay, by, cy), max(ay, by, cy)
+	if right - left < 0.01 or top - bottom < 0.01 then return false end
+	local e1x, e1y, e2x, e2y = bx - ax, by - ay, cx - ax, cy - ay
+	local det = e1x * e2y - e1y * e2x
+	if math.abs(det) < 1e-6 then return false end
+	local k = 1 - 2 * TRI_MARGIN
+	-- A spot as a share of the way along a-b (s) and a-c (t), on the texture.
+	local function Tex(x, y)
+		local dx, dy = x - ax, y - ay
+		return TRI_MARGIN + (dx * e2y - dy * e2x) / det * k, TRI_MARGIN + (e1x * dy - e1y * dx) / det * k
+	end
+	local ulx, uly = Tex(left, top)
+	local llx, lly = Tex(left, bottom)
+	local urx, ury = Tex(right, top)
+	local lrx, lry = Tex(right, bottom)
+	t:ClearAllPoints()
+	t:SetPoint("TOPLEFT", rel, point, left, top)
+	t:SetPoint("BOTTOMRIGHT", rel, point, right, bottom)
+	t:SetTexCoord(ulx, uly, llx, lly, urx, ury, lrx, lry)
+	return true
 end
 
-local function GetLine(n)
-	local l = lines[n]
-	if not l then
-		l = art:CreateLine(nil, "ARTWORK")
-		l:SetColorTexture(1, 1, 1, 1)
-		lines[n] = l
+local function NewTriangle(parent, masked)
+	local t = parent:CreateTexture(nil, "ARTWORK")
+	t:SetTexture(TRIANGLE, "CLAMP", "CLAMP", "LINEAR")
+	if masked then t:AddMaskTexture(masked) end
+	return t
+end
+
+local function GetTri(n)
+	local t = tris[n]
+	if not t then
+		t = NewTriangle(art, mask)
+		tris[n] = t
 	end
-	return l
+	return t
 end
 
 local function GetSpot(n)
@@ -598,24 +786,15 @@ local function GetSpot(n)
 	if not t then
 		t = art:CreateTexture(nil, "ARTWORK")
 		t:SetTexture(SPOT_TEXTURE)
+		if mask then t:AddMaskTexture(mask) end
 		spots[n] = t
 	end
 	return t
 end
 
-local function HideFrom(nLines, nSpots)
-	for i = nLines + 1, #lines do lines[i]:Hide() end
+local function HideFrom(nTris, nSpots)
+	for i = nTris + 1, #tris do tris[i]:Hide() end
 	for i = nSpots + 1, #spots do spots[i]:Hide() end
-end
-
--- Is the spot (u, v) on a quest's own map inside its area?
-local function InArea(q, u, v)
-	local row = q.byRow[floor((v - q.y0) / q.ch)]
-	if not row then return false end
-	for i = 1, #row, 2 do
-		if u >= row[i] and u < row[i + 1] then return true end
-	end
-	return false
 end
 
 -- What the cursor is over: the drawn quests it's inside.
@@ -663,25 +842,34 @@ local function Tooltip(found, owner)
 	end
 end
 
+-- What the minimap was last drawn for (nothing moved: nothing to redraw).
+local drawnFor = {}
+
 local function Draw()
-	wipe(drawn)
 	local map, px, py
 	if next(shared) then map, px, py = ns.PlayerPos() end
 	local pw = map and World(map)
 	if not pw then
+		wipe(drawn)
+		wipe(drawnFor)
 		HideFrom(0, 0)
 		Tooltip(nil)
 		return
 	end
+	local half = Minimap:GetWidth() / 2
+	local perYard = half / ns.Minimap.Radius()
+	local facing = ns.Minimap.Facing()
+	local now = GetTime()
+	local f = drawnFor
+	if f.map == map and f.px == px and f.py == py and f.half == half and f.perYard == perYard
+		and f.facing == facing and f.version == version and now - f.t < 1 then
+		if not hooked then Tooltip(Hovered(half)) end
+		return
+	end
+	f.map, f.px, f.py, f.half, f.perYard, f.facing, f.version, f.t = map, px, py, half, perYard, facing, version, now
+	wipe(drawn)
 	local cont = pw.cont
 	local pn, pwest = pw.north + pw.dv * py, pw.west + pw.du * px
-	local half = Minimap:GetWidth() / 2
-	local edge = half - 1
-	local perYard = half / ns.Minimap.Radius()
-	-- Screen pixels per minimap unit.
-	local screenH = GetPhysicalScreenSize and select(2, GetPhysicalScreenSize())
-	local pixels = (screenH and screenH > 0) and Minimap:GetEffectiveScale() * screenH / 768 or 1
-	local facing = ns.Minimap.Facing()
 	local cos, sin = 1, 0
 	if facing then cos, sin = math.cos(facing), math.sin(facing) end
 	-- (east, north) yards to minimap offsets, turned with the minimap.
@@ -689,7 +877,7 @@ local function Draw()
 		if facing then east, north = east * cos + north * sin, -east * sin + north * cos end
 		return east * perYard, north * perYard
 	end
-	local nLines, nSpots = 0, 0
+	local nTris, nSpots = 0, 0
 	for owner, list in pairs(shared) do
 		local r, g, b = ns.OwnerColor(Owner(owner))
 		for id, q in pairs(list) do
@@ -705,7 +893,7 @@ local function Draw()
 				if q.point then
 					local size = SPOT_YARDS * perYard
 					local sx, sy = ox + q.x0 * ux + q.y0 * vx, oy + q.x0 * uy + q.y0 * vy
-					if sqrt(sx * sx + sy * sy) + size <= half then
+					if sqrt(sx * sx + sy * sy) - size < half then
 						nSpots = nSpots + 1
 						local t = GetSpot(nSpots)
 						t:SetVertexColor(r, g, b, ALPHA)
@@ -723,28 +911,19 @@ local function Draw()
 					local hw, hh = (q.x1 - q.x0) / 2, (q.y1 - q.y0) / 2
 					local reach = sqrt((hw * ux) ^ 2 + (hw * uy) ^ 2) + sqrt((hh * vx) ^ 2 + (hh * vy) ^ 2)
 					if sqrt(cx * cx + cy * cy) - reach < half then
-						-- Rows thinner than MIN_PIXELS are drawn k at a time (the middle
-						-- one's spans), so see-through lines don't overlap into stripes.
-						local rowSize = q.ch * sqrt(vx * vx + vy * vy)
-						local k = max(1, ceil(MIN_PIXELS / (rowSize * pixels)))
-						for r0 = 0, q.rows - 1, k do
-							local n = min(k, q.rows - r0)
-							local spans = q.byRow[r0 + floor(n / 2)]
-							if spans then
-								local v = q.y0 + (r0 + n / 2) * q.ch
-								for i = 1, #spans, 2 do
-									local ua, ub = spans[i], spans[i + 1]
-									local ax, ay, bx, by = Clip(ox + ua * ux + v * vx, oy + ua * uy + v * vy,
-										ox + ub * ux + v * vx, oy + ub * uy + v * vy, edge)
-									if ax then
-										nLines = nLines + 1
-										local l = GetLine(nLines)
-										l:SetColorTexture(r, g, b, ALPHA)
-										l:SetThickness(rowSize * n)
-										l:SetStartPoint("CENTER", Minimap, ax, ay)
-										l:SetEndPoint("CENTER", Minimap, bx, by)
-										l:Show()
-									end
+						for _, tri in ipairs(q.tris) do
+							local ax, ay = ox + tri[1] * ux + tri[2] * vx, oy + tri[1] * uy + tri[2] * vy
+							local bx, by = ox + tri[3] * ux + tri[4] * vx, oy + tri[3] * uy + tri[4] * vy
+							local tx, ty = ox + tri[5] * ux + tri[6] * vx, oy + tri[5] * uy + tri[6] * vy
+							-- (not one wholly off the minimap: past its edge on one side)
+							local far = min(ax, bx, tx) > half or max(ax, bx, tx) < -half
+								or min(ay, by, ty) > half or max(ay, by, ty) < -half
+							if not far then
+								local t = GetTri(nTris + 1)
+								if PlaceTriangle(t, Minimap, "CENTER", ax, ay, bx, by, tx, ty) then
+									nTris = nTris + 1
+									t:SetVertexColor(r, g, b, ALPHA)
+									t:Show()
 								end
 							end
 						end
@@ -754,7 +933,7 @@ local function Draw()
 			end
 		end
 	end
-	HideFrom(nLines, nSpots)
+	HideFrom(nTris, nSpots)
 	if not hooked then Tooltip(Hovered(half)) end
 end
 
@@ -777,7 +956,17 @@ local function Setup()
 	layer:SetAllPoints(Minimap)
 	layer:SetFrameLevel(Minimap:GetFrameLevel() + 2) -- (the pins are at +5)
 	-- The border frame (a child of the minimap), under its ring (OVERLAY).
-	art = (MinimapBackdrop and MinimapBackdrop.CreateLine and MinimapBackdrop:GetParent() == Minimap) and MinimapBackdrop or layer
+	art = (MinimapBackdrop and MinimapBackdrop.CreateTexture and MinimapBackdrop:GetParent() == Minimap) and MinimapBackdrop or layer
+	-- Cut to the minimap's own round shape.
+	mask = art.CreateMaskTexture and art:CreateMaskTexture() or nil
+	if mask then
+		mask:SetAllPoints(Minimap)
+		if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(MASK_ATLAS) then
+			mask:SetAtlas(MASK_ATLAS)
+		else
+			mask:SetTexture(SPOT_TEXTURE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		end
+	end
 	if GameTooltip.SetMinimapMouseover and Minimap_OnUpdate then
 		hooksecurefunc(GameTooltip, "SetMinimapMouseover", function(tt)
 			local ok, err = pcall(AddToTooltip, tt)
@@ -796,12 +985,12 @@ local function Setup()
 end
 
 ---------------------------------------------------------------------------
--- The world map: the same rows, as lines on the map's canvas (so they zoom
--- with it), under the pins. Map.lua redraws it when the map changes.
+-- The world map: the same triangles, on the map's canvas (so they zoom with
+-- it), under the pins. Map.lua redraws it when the map changes.
 ---------------------------------------------------------------------------
 
 local mapLayer, mapWM
-local mapLines, mapSpots, mapDrawn = {}, {}, {}
+local mapTris, mapSpots, mapDrawn = {}, {}, {}
 
 -- Over an area on the world map: its tooltip.
 local function MapHover()
@@ -839,7 +1028,7 @@ function Quests.DrawMap(WM, canvas, map)
 		end)
 	end
 	wipe(mapDrawn)
-	local nLines, nSpots = 0, 0
+	local nTris, nSpots = 0, 0
 	local dw = map and next(shared) and World(map)
 	if dw and dw.du ~= 0 and dw.dv ~= 0 then
 		local mgr = WM.GetPinFrameLevelsManager and WM:GetPinFrameLevelsManager()
@@ -850,8 +1039,6 @@ function Quests.DrawMap(WM, canvas, map)
 		-- (the game's own quest areas' level; else just under where Map.lua puts the pins)
 		mapLayer:SetFrameLevel((okLevel and type(level) == "number") and level or canvas:GetFrameLevel() + 90)
 		local W, H = canvas:GetWidth(), canvas:GetHeight()
-		local screenH = GetPhysicalScreenSize and select(2, GetPhysicalScreenSize())
-		local pixels = (screenH and screenH > 0) and canvas:GetEffectiveScale() * screenH / 768 or 1
 		for owner, list in pairs(shared) do
 			local r, g, b = ns.OwnerColor(Owner(owner))
 			for id, q in pairs(list) do
@@ -878,27 +1065,21 @@ function Quests.DrawMap(WM, canvas, map)
 						t:SetPoint("CENTER", canvas, "TOPLEFT", (d.au + q.x0 * d.bu) * W, -(d.av + q.y0 * d.bv) * H)
 						t:Show()
 					else
-						local rowSize = q.ch * math.abs(d.bv) * H
-						local k = max(1, ceil(MIN_PIXELS / (rowSize * pixels)))
-						for r0 = 0, q.rows - 1, k do
-							local n = min(k, q.rows - r0)
-							local spans = q.byRow[r0 + floor(n / 2)]
-							if spans then
-								local y = -(d.av + (q.y0 + (r0 + n / 2) * q.ch) * d.bv) * H
-								for i = 1, #spans, 2 do
-									nLines = nLines + 1
-									local l = mapLines[nLines]
-									if not l then
-										l = mapLayer:CreateLine(nil, "ARTWORK")
-										l:SetColorTexture(1, 1, 1, 1)
-										mapLines[nLines] = l
-									end
-									l:SetColorTexture(r, g, b, ALPHA)
-									l:SetThickness(rowSize * n)
-									l:SetStartPoint("TOPLEFT", canvas, (d.au + spans[i] * d.bu) * W, y)
-									l:SetEndPoint("TOPLEFT", canvas, (d.au + spans[i + 1] * d.bu) * W, y)
-									l:Show()
-								end
+						-- (canvas offsets from its top left: x right, y up)
+						local function At(u, v) return (d.au + u * d.bu) * W, -(d.av + v * d.bv) * H end
+						for _, tri in ipairs(q.tris) do
+							local t = mapTris[nTris + 1]
+							if not t then
+								t = NewTriangle(mapLayer)
+								mapTris[nTris + 1] = t
+							end
+							local ax, ay = At(tri[1], tri[2])
+							local bx, by = At(tri[3], tri[4])
+							local cx, cy = At(tri[5], tri[6])
+							if PlaceTriangle(t, canvas, "TOPLEFT", ax, ay, bx, by, cx, cy) then
+								nTris = nTris + 1
+								t:SetVertexColor(r, g, b, ALPHA)
+								t:Show()
 							end
 						end
 					end
@@ -906,7 +1087,7 @@ function Quests.DrawMap(WM, canvas, map)
 			end
 		end
 	end
-	for i = nLines + 1, #mapLines do mapLines[i]:Hide() end
+	for i = nTris + 1, #mapTris do mapTris[i]:Hide() end
 	for i = nSpots + 1, #mapSpots do mapSpots[i]:Hide() end
 end
 
