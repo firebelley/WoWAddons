@@ -60,6 +60,26 @@ local function SelectedRecipe()
 	return ok and info or nil
 end
 
+-- Put a recipe's name in Blizzard's search box, so its list shows it at the
+-- top. Changing the text only sets the game's name filter; the list rebuilds
+-- a moment later in Blizzard's own (untainted) code, so its rows stay safe for
+-- the Craft button to click. (Scrolling the list ourselves, or OpenRecipe,
+-- would run Blizzard's list code as us and taint crafting.)
+local searched -- the text we last put there
+local function FindInList(name)
+	local box = page and page.RecipeList and page.RecipeList.SearchBox
+	if not (box and name) then return end
+	if box:GetText() ~= name then box:SetText(name) end
+	searched = name
+end
+
+-- Clear the search we put there (not one you typed since).
+local function ClearOurSearch()
+	local box = page and page.RecipeList and page.RecipeList.SearchBox
+	if box and searched and box:GetText() == searched then box:SetText("") end
+	searched = nil
+end
+
 local function RefreshAdd()
 	local info = SelectedRecipe()
 	local ok = info and info.learned and info.recipeID and true or false
@@ -111,7 +131,7 @@ local function RecipeTooltip(row)
 	if e.cost and e.n > 0 then
 		GameTooltip:AddDoubleLine("Cost each", CostText(e.cost / e.n, e.complete), 1, 0.82, 0, 1, 1, 1)
 	end
-	GameTooltip:AddLine("Click to select. Right-click to remove.", 0.6, 0.6, 0.6)
+	GameTooltip:AddLine("Click to find it in the list. Right-click to remove.", 0.6, 0.6, 0.6)
 	GameTooltip:Show()
 end
 
@@ -175,9 +195,8 @@ local function RecipeRow(i)
 		if button == "RightButton" then
 			Data.SetCount(profID, e.id, 0)
 			Panel.Refresh()
-		elseif C_TradeSkillUI.OpenRecipe then
-			-- Blizzard's window selects it when the game answers.
-			C_TradeSkillUI.OpenRecipe(e.id)
+		elseif e.recipe then
+			FindInList(e.recipe.name)
 		end
 	end)
 	row:SetScript("OnEnter", RecipeTooltip)
@@ -289,20 +308,6 @@ local function BlizzardRow(recipeID)
 	end
 end
 
--- The slow way: ask the game to open the recipe. Blizzard holds the answer
--- while its recipe list is rebuilding (just after opening, after a craft)
--- until the list's next update, so wait for the rebuild to finish first.
-local function OpenRecipeWhenReady(recipeID, tries)
-	tries = tries or 0
-	local TS = C_TradeSkillUI
-	if TS.IsDataSourceChanging and TS.IsDataSourceChanging() and tries < 60 then
-		C_Timer.After(0.05, function() OpenRecipeWhenReady(recipeID, tries + 1) end)
-		return
-	end
-	if tries > 0 then ns.Debug(("waited %.2fs for the list to finish rebuilding"):format(tries * 0.05)) end
-	if TS.OpenRecipe then TS.OpenRecipe(recipeID) end
-end
-
 -- Debug: did the selection happen?
 local function CheckSelected(recipeID, name)
 	C_Timer.After(0.5, function()
@@ -310,10 +315,7 @@ local function CheckSelected(recipeID, name)
 		if info and info.recipeID == recipeID then
 			ns.Debug(name .. " selected.")
 		else
-			local pending = ProfessionsFrame and ProfessionsFrame.openRecipeResponse
-			ns.Debug(("%s NOT selected after 0.5s (showing %s; Blizzard holding a request: %s; list rebuilding: %s)"):format(
-				name, info and info.name or "nothing", pending and tostring(pending.recipeID) or "no",
-				tostring(C_TradeSkillUI.IsDataSourceChanging and C_TradeSkillUI.IsDataSourceChanging())))
+			ns.Debug(("%s NOT selected after 0.5s (showing %s)"):format(name, info and info.name or "nothing"))
 		end
 	end)
 end
@@ -322,8 +324,8 @@ end
 -- secure "click" button that presses Blizzard's own Create / Create All for
 -- the recipe selected in its window. Two steps:
 --   next recipe not selected: "Select <name>" clicks its row in Blizzard's
---     list (instant); if the row isn't on screen, asks the game to open it
---     (OpenRecipe - slow, it waits for the list to reload)
+--     list; if the row isn't on screen, "Find <name>" first puts its name in
+--     the list's search box (see FindInList)
 --   selected: "Craft N <name>" presses Create All when you need all you can
 --     make, else Create (the count in Blizzard's box)
 -- A secure button can't change in combat, so this waits until combat ends.
@@ -339,11 +341,13 @@ local function RefreshCraft(result)
 	if not id then
 		b:SetText("Craft")
 		b:Disable()
+		if #result.recipes == 0 then ClearOurSearch() end -- all done
 		return
 	end
 	if id ~= selected then
 		b.selectID, b.selectName = id, name
-		b:SetText("Select " .. name)
+		local row, alreadySelected = BlizzardRow(id)
+		b:SetText(((row and not alreadySelected) and "Select " or "Find ") .. name)
 		b:Enable()
 		return
 	end
@@ -649,14 +653,14 @@ local function Build()
 			ns.Debug("select " .. name .. ": clicking its row")
 			self:SetAttribute("type", "click")
 			self:SetAttribute("clickbutton", row)
+			if ns.db.debug then CheckSelected(id, name) end
 		else
 			ns.Debug("select " .. name .. ": " .. (row and "its row is already marked selected" or "row not on screen")
-				.. ", asking the game to open it")
+				.. ", searching for it")
 			self:SetAttribute("type", nil)
 			self:SetAttribute("clickbutton", nil)
-			OpenRecipeWhenReady(id)
+			FindInList(name)
 		end
-		if ns.db.debug then CheckSelected(id, name) end
 	end)
 	craftButton:SetText("Craft")
 	local label = craftButton:GetFontString()
