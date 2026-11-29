@@ -104,6 +104,10 @@ local function Changed()
 	Rebuild()
 	FireBags.UpdateButtons()
 	if ns.UpdateJunkTab then ns.UpdateJunkTab() end
+	-- (Grouped into categories, a junk mark moves the item to Junk.)
+	for _, w in ipairs(ns.windows or {}) do
+		if w.catWhere and ns.Categories.Enabled(w.catWhere) then w:RequestRefresh() end
+	end
 end
 
 function Marks.ToggleLock(bag, slot)

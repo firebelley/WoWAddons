@@ -14,6 +14,8 @@ local DEFAULTS = {
 	redUnusable = true,  -- tint items you can't use red
 	autoSellJunk = true, -- sell junk (and items marked as junk) when a vendor opens
 	sortOnOpen = false,  -- sort your bags each time the bag window opens
+	categoriesBags = false, -- group the bag window's slots into categories (Categories.lua)
+	categoriesBank = false, -- ...and the bank window's
 	tooltipCounts = true, -- "Bags: 12  Bank: 40" on item tooltips
 	craftCounts = true,   -- profession windows count your bank too
 	craftVendor = true,   -- ...and show how many more you could make by buying vendor reagents
@@ -114,6 +116,7 @@ ns.On("ADDON_LOADED", function(name)
 	db.sortMode, db.blizzardBankOnce = nil, nil
 	ns.db = db
 	ns.MergeBlankRealm(db)
+	ns.Categories.Init(db)
 end)
 
 ---------------------------------------------------------------------------

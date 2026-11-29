@@ -10,6 +10,7 @@ Init.lua
 API.lua
 Bags.lua
 Marks.lua
+Categories.lua
 Window.lua
 ItemButtons.lua
 NewItems.lua
@@ -22,4 +23,5 @@ Counts.lua
 Crafting.lua
 Actions.lua
 Options.lua
+CategoryOptions.lua
 Core.lua

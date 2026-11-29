@@ -282,9 +282,23 @@ end
 ---------------------------------------------------------------------------
 -- Layout
 --
--- sections: from ns.GroupSections. acquire(bag, slot, section) returns the
--- button for that slot; each button has an fbUpdate method.
+-- sections: from ns.GroupSections (or grouped into categories, Categories.lua:
+-- then a section lists its slots, { {bag, slot}, ... }, instead of whole
+-- bags). acquire(bag, slot, section) returns the button for that slot; each
+-- button has an fbUpdate method.
 ---------------------------------------------------------------------------
+-- A category's title takes items dropped on it (Categories.lua).
+function Window:CategoryHeader(i)
+	local h = self.headers[i]
+	if not h then
+		h = CreateFrame("Button", nil, self)
+		h:SetHeight(SECTION_TITLE)
+		ns.Categories.SetupHeader(h)
+		self.headers[i] = h
+	end
+	return h
+end
+
 function Window:LayoutSections(sections, acquire)
 	local m = self.metrics
 	local cols = ns.db[self.opts.columnsKey]
@@ -295,6 +309,7 @@ function Window:LayoutSections(sections, acquire)
 	local previous = self.shownButtons
 	self.shownButtons = {}
 	for _, label in ipairs(self.labels) do label:Hide() end
+	for _, h in ipairs(self.headers) do h:Hide() end
 
 	local gridWidth = cols * SLOT + (cols - 1) * SPACING
 	local width = math.max(MIN_WIDTH, m.left + m.right + gridWidth)
@@ -317,9 +332,21 @@ function Window:LayoutSections(sections, acquire)
 				label:SetPoint("TOPLEFT", self, "TOPLEFT", m.left + 2, y - 2)
 				local text = section.title
 				if section.extra then text = text .. "  |cffffffff" .. section.extra .. "|r" end
-				label:SetText(("%s  |cffaaaaaa%d/%d|r"):format(
-					text, section.numSlots - section.numFree, section.numSlots))
+				if section.countOnly then
+					label:SetText(("%s  |cffaaaaaa%d|r"):format(text, section.numSlots - section.numFree))
+				else
+					label:SetText(("%s  |cffaaaaaa%d/%d|r"):format(
+						text, section.numSlots - section.numFree, section.numSlots))
+				end
 				label:Show()
+				if section.catId then
+					local h = self:CategoryHeader(labelIndex)
+					h:ClearAllPoints()
+					h:SetPoint("TOPLEFT", self, "TOPLEFT", m.left, y)
+					h:SetWidth(gridWidth)
+					h.catId = section.catId
+					h:Show()
+				end
 				y = y - SECTION_TITLE
 			end
 
@@ -327,27 +354,32 @@ function Window:LayoutSections(sections, acquire)
 				or (section.plain and SECTION_TINT.main)
 				or SECTION_TINT.default
 			local index = 0
-			for _, entry in ipairs(section.bags) do
-				for slot = 1, entry.numSlots do
-					local b = acquire(entry.bag, slot, section)
-					local col = index % cols
-					local row = math.floor(index / cols)
-					-- (Placed and tinted only when that changed: this runs on
-					-- every change to the bags.)
-					local x, by = m.left + col * (SLOT + SPACING), y - row * (SLOT + SPACING)
-					if b.fbX ~= x or b.fbY ~= by then
-						b:ClearAllPoints()
-						b:SetPoint("TOPLEFT", self, "TOPLEFT", x, by)
-						b.fbX, b.fbY = x, by
-					end
-					if b.fbTint ~= tint then
-						b:fbSetTint(tint[1], tint[2], tint[3])
-						b.fbTint = tint
-					end
-					if not b:IsShown() then b:Show() end
-					b:fbUpdate()
-					self.shownButtons[b] = true
-					index = index + 1
+			local function Place(bag, slot)
+				local b = acquire(bag, slot, section)
+				local col = index % cols
+				local row = math.floor(index / cols)
+				-- (Placed and tinted only when that changed: this runs on
+				-- every change to the bags.)
+				local x, by = m.left + col * (SLOT + SPACING), y - row * (SLOT + SPACING)
+				if b.fbX ~= x or b.fbY ~= by then
+					b:ClearAllPoints()
+					b:SetPoint("TOPLEFT", self, "TOPLEFT", x, by)
+					b.fbX, b.fbY = x, by
+				end
+				if b.fbTint ~= tint then
+					b:fbSetTint(tint[1], tint[2], tint[3])
+					b.fbTint = tint
+				end
+				if not b:IsShown() then b:Show() end
+				b:fbUpdate()
+				self.shownButtons[b] = true
+				index = index + 1
+			end
+			if section.slots then
+				for _, s in ipairs(section.slots) do Place(s[1], s[2]) end
+			else
+				for _, entry in ipairs(section.bags) do
+					for slot = 1, entry.numSlots do Place(entry.bag, slot) end
 				end
 			end
 
@@ -449,6 +481,7 @@ function ns.CreateWindow(opts)
 	f.metrics = metrics
 	f.tabs = {}
 	f.labels = {}
+	f.headers = {}
 	f.shownButtons = {}
 	f.dirty = true
 
@@ -517,8 +550,9 @@ function ns.CreateWindow(opts)
 		ns.SafeCall(self.Refresh, self)
 		if opts.openSound then PlaySound(opts.openSound) end
 	end)
-	f:HookScript("OnHide", function()
+	f:HookScript("OnHide", function(self)
 		if opts.closeSound then PlaySound(opts.closeSound) end
+		self.fbCatAssigned = nil -- (categories: grouped afresh next time)
 	end)
 
 	-- Escape closes the window.

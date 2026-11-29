@@ -176,7 +176,10 @@ local function SlotKey(s) return s[1] .. ":" .. s[2] end
 
 -- Each group is { key = section key, slots = { {bag, slot}, ... } }.
 -- Locked slots (Marks.lua) are left out, so nothing moves into or out of them.
-local function BuildGroups(sections)
+-- where: "bags" or "bank" - grouped into categories there (Categories.lua),
+-- the normal bags go in category order.
+local function BuildGroups(sections, where)
+	local byCategory = ns.Categories.Enabled(where) and where or nil
 	local groups = {}
 	for _, section in ipairs(sections) do
 		if section.key ~= "keyring" then
@@ -188,7 +191,8 @@ local function BuildGroups(sections)
 					end
 				end
 			end
-			table.insert(groups, { key = section.key, family = section.family, slots = slots })
+			table.insert(groups, { key = section.key, family = section.family, slots = slots,
+				byCategory = section.family == 0 and byCategory or nil })
 		end
 	end
 	return groups
@@ -343,7 +347,8 @@ end
 
 -- Where each item of a group should end up: [slot index] = record, or false
 -- for empty. Sorted items from the first slot on, junk from the last slot back.
-local function Layout(items, n)
+-- byCategory: "bags"/"bank" to put the items in category order first.
+local function Layout(items, n, byCategory)
 	local keep, junk = {}, {}
 	for _, r in ipairs(items) do
 		if r then
@@ -351,7 +356,18 @@ local function Layout(items, n)
 			table.insert(isJunk and junk or keep, r)
 		end
 	end
-	table.sort(keep, Compare)
+	if byCategory then
+		local Rank = ns.Categories.Rank
+		for _, r in ipairs(keep) do
+			if r.catRank == nil then r.catRank = Rank(r.id, byCategory) end
+		end
+		table.sort(keep, function(a, b)
+			if a.catRank ~= b.catRank then return a.catRank < b.catRank end
+			return Compare(a, b)
+		end)
+	else
+		table.sort(keep, Compare)
+	end
 	table.sort(junk, Compare)
 	local desired = {}
 	for i = 1, n do desired[i] = keep[i] or false end
@@ -521,7 +537,7 @@ local function OrderWithin(group)
 		end
 	end
 
-	local desired = Layout(items, n)
+	local desired = Layout(items, n, group.byCategory)
 	local src = Assign(items, desired, n)
 	if not src then return OrderGreedy(group, desired) end
 	local round1, round2 = TwoRounds(src, n)
@@ -721,7 +737,10 @@ local function StopSorting(message)
 			ns.timings = nil
 		end)
 	end
-	for _, w in ipairs(ns.windows) do w:RequestRefresh() end
+	for _, w in ipairs(ns.windows) do
+		w.fbCatAssigned = nil -- (grouped afresh, even under the mouse)
+		w:RequestRefresh()
+	end
 end
 
 -- If the game blocks a move after all (in combat, say), stop rather than
@@ -841,7 +860,7 @@ function ns.SortBags(kind, profile)
 	local sections = isBank and ns.GetLiveBankSections() or ns.GetInventorySections()
 
 	sorter.kind = kind
-	sorter.groups = BuildGroups(sections)
+	sorter.groups = BuildGroups(sections, isBank and "bank" or "bags")
 	sorter.failed = {}
 	sorter.refusedBy = {}
 	sorter.stalls, sorter.stallSince = 0, nil

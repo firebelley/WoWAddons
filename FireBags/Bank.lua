@@ -103,15 +103,18 @@ local function Refresh(window)
 		local sections = ns.GetLiveBankSections()
 		SaveSnapshot(sections)
 		window:SetMessage(nil)
-		window:LayoutSections(sections, function(bag, slot)
-			return IB.AcquireLive(window, bag, slot)
-		end)
 		local free, total = 0, 0
 		for _, section in ipairs(sections) do
 			free = free + section.numFree
 			total = total + section.numSlots
 		end
 		window:SetStatus(("%d/%d free"):format(free, total))
+		if ns.Categories.Enabled("bank") then
+			sections = ns.Categories.Apply(window, sections, "bank", ns.Categories.LiveItem)
+		end
+		window:LayoutSections(sections, function(bag, slot)
+			return IB.AcquireLive(window, bag, slot)
+		end)
 	else
 		local snapshot = GetSnapshot()
 		if not snapshot then
@@ -122,7 +125,17 @@ local function Refresh(window)
 			local itemsByBag = {}
 			for _, bag in ipairs(snapshot.bags) do itemsByBag[bag.bag] = bag.items end
 			window:SetMessage(nil)
-			window:LayoutSections(ns.GetSnapshotSections(snapshot), function(bag, slot)
+			local sections = ns.GetSnapshotSections(snapshot)
+			if ns.Categories.Enabled("bank") then
+				sections = ns.Categories.Apply(window, sections, "bank", function(bag, slot)
+					local item = itemsByBag[bag] and itemsByBag[bag][slot]
+					if not item then return nil end
+					local id = tonumber(item.l and item.l:match("item:(%d+)"))
+					if not id then return false end
+					return id, item.q == 0 or ns.Marks.IsForSale(id, bag, slot, true)
+				end)
+			end
+			window:LayoutSections(sections, function(bag, slot)
 				local b = IB.AcquireCached(window, bag, slot)
 				b.fbItem = itemsByBag[bag] and itemsByBag[bag][slot]
 				return b
@@ -145,6 +158,7 @@ local window = ns.CreateWindow({
 	closeSound = SOUNDKIT and SOUNDKIT.IG_MAINMENU_CLOSE or 851,
 	refresh = Refresh,
 })
+window.catWhere = "bank"
 ns.bank = window
 
 sortTab = window:AddTab({
@@ -168,6 +182,7 @@ if ns.bankModel == "tabs" then
 	separateTab = window:AddTab({
 		title = "Separate Tabs",
 		text = function()
+			if ns.Categories.Enabled("bank") then return "Off while your bank is grouped into categories." end
 			return ns.db.bankTabsSeparate and "Each bank tab has its own section. Click to show them as one."
 				or "Your bank tabs are shown as one. Click to give each tab its own section."
 		end,

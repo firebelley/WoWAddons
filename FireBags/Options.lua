@@ -185,6 +185,14 @@ local function Build()
 	end)
 	Button("Open bank", "Browse your bank from anywhere (what it held the last time you visited a banker).",
 		function() ns.ToggleBank() end)
+	if ns.BuildCategoryOptions then
+		Button("Categories", "Group items in your bags and bank under titles: reagents, gear, your own...",
+			function()
+				local sub = ns.categoryOptions
+				local id = sub and (sub.GetID and sub:GetID() or sub.ID)
+				if id then pcall(Settings.OpenToCategory, id) end
+			end)
+	end
 	EndButtons()
 	Slider("scale", "Size", "How big the bag and bank windows are.", 0.5, 2, 0.05,
 		function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end, ns.ApplyWindowSettings)
@@ -228,6 +236,7 @@ local function Build()
 	end)
 
 	category = Settings.RegisterCanvasLayoutCategory(panel, "FireBags")
+	if ns.BuildCategoryOptions then ns.SafeCall(ns.BuildCategoryOptions, category) end -- (its own page, below this one)
 	Settings.RegisterAddOnCategory(category)
 end
 
