@@ -211,29 +211,20 @@ end
 ---------------------------------------------------------------------------
 local node = ENC[math.random(0, 63)] .. ENC[math.random(0, 63)] .. ENC[math.random(0, 63)]
 
-local function RealmTag()
-	local name = ns.RealmName()
-	local h = 0
-	for i = 1, #name do h = (h * 31 + byte(name, i)) % 4096 end
-	return ENC[floor(h / 64)] .. ENC[h % 64]
-end
-
--- Messages carry a realm tag, and FireAuction used to drop ones whose tag
--- wasn't its own. Since Forever's realm name went blank (Realm.lua), a
--- member whose FireAuction can't work the name out tags theirs differently
--- (a blank name's, "00") - and each side dropped the other's without a word.
--- A guild shares one auction house, so any tag goes in; and messages go out
--- with the one the rest of the guild uses (the first other tag seen), so
--- their copies take ours too. On first seeing one, hello again under it.
-local guildTag
-local function TagOut() return guildTag or RealmTag() end
-local Hello -- (Sync.Hello, further down)
-local function Heard(tag)
-	if guildTag or tag == RealmTag() then return end
-	guildTag = tag
-	Log("your guild's FireAuction tags its messages differently - using theirs, so you sync again.")
-	if C_Timer then C_Timer.After(1, function() Hello() end) end
-end
+-- Messages have two characters where a realm tag used to go: FireAuction
+-- worked it out from the realm's name, and dropped messages tagged otherwise.
+-- Once Forever's realm name went blank (Realm.lua), copies that remembered the
+-- name and copies that didn't tagged theirs differently, and each dropped the
+-- other's without a word. A guild shares one auction house, so it isn't
+-- needed: always "00" - what a blank name gave, which copies from before this
+-- send and still check for, so they take ours - and what comes in is skipped.
+-- TODO (added 2026-11-29): a stopgap. Once everyone in the guild runs a
+-- version with TAG, remove it entirely: drop these two characters from the
+-- H/O/G/B messages (SummaryText, NextStreamMessage, Decide) and the
+-- r:Take(2) that skips them (OnBegin, OnHello, OnOffer, OnGo), and raise
+-- VERSION - the message layout changes, so older copies must be told to
+-- update (OtherVersion does that).
+local TAG = "00"
 
 local function IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) and true or false end
 
@@ -329,7 +320,7 @@ local function Summary(house)
 end
 
 local function SummaryText(kind, house, sum, target)
-	local parts = { kind, ENC[VERSION], node, TagOut(), HOUSE_CHAR[house], target or "",
+	local parts = { kind, ENC[VERSION], node, TAG, HOUSE_CHAR[house], target or "",
 		Num(sum.full), Num(sum.today), Num(sum.k) }
 	for i = 0, sum.k - 1 do
 		local h = sum.hashes[sum.today - sum.k + 1 + i] or 0
@@ -508,7 +499,7 @@ local function NextStreamMessage(s)
 		s.begun = true
 		Prepare(s)
 		if #s.ids == 0 then return nil end -- nothing to send after all
-		return table.concat({ "B", ENC[VERSION], node, TagOut(), HOUSE_CHAR[s.house], s.sid,
+		return table.concat({ "B", ENC[VERSION], node, TAG, HOUSE_CHAR[s.house], s.sid,
 			Num(s.T), Num(s.base), Num(s.complete and 1 or 0), DaysText(s.days) })
 	end
 	local realm = ns.Realm(s.house)
@@ -647,7 +638,7 @@ local function EndIncoming(key, st, reason)
 end
 
 local function OnBegin(r, from, sender)
-	Heard(r:Take(2))
+	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house then return end
 	local sid = r:Take(1)
@@ -849,7 +840,7 @@ local function Decide(offers)
 				if push then pushDays[#pushDays + 1] = d end
 			end
 			for n, req in pairs(want) do
-				Queue(table.concat({ "G", ENC[VERSION], node, TagOut(), HOUSE_CHAR[house], n,
+				Queue(table.concat({ "G", ENC[VERSION], node, TAG, HOUSE_CHAR[house], n,
 					Num(req.since and req.since + 1 or 0), DaysText(req.days) }))
 			end
 			-- Push: what they're missing that we have.
@@ -882,10 +873,9 @@ function Sync.Hello()
 	end)
 	return true
 end
-Hello = Sync.Hello
 
 local function OnHello(r, from)
-	Heard(r:Take(2))
+	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house then return end
 	local theirs = ReadSummary(r)
@@ -904,7 +894,7 @@ local function OnHello(r, from)
 end
 
 local function OnOffer(r, from)
-	Heard(r:Take(2))
+	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house or r:Take(3) ~= node then return end
 	local sum = ReadSummary(r)
@@ -916,7 +906,7 @@ local function OnOffer(r, from)
 end
 
 local function OnGo(r, from)
-	Heard(r:Take(2))
+	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house or r:Take(3) ~= node then return end
 	local since = r:Num()
@@ -997,7 +987,10 @@ do
 end
 
 ns.On("CHAT_MSG_ADDON", OnMessage)
-ns.On("PLAYER_LOGIN", function() HelloSoon(HELLO_DELAY) end)
+ns.On("PLAYER_LOGIN", function()
+	if ns.db then ns.db.syncTag = nil end -- (the guild's tag, kept before TAG)
+	HelloSoon(HELLO_DELAY)
+end)
 -- Joined a guild (or the guild info came late).
 ns.On("PLAYER_GUILD_UPDATE", function()
 	if not helloDone and IsInGuild and IsInGuild() then HelloSoon(3) end
