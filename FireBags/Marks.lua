@@ -113,41 +113,39 @@ end
 function Marks.ToggleLock(bag, slot)
 	local guid = GUIDAt(bag, slot)
 	if not guid then return end
-	local link = API.GetSlotInfo(bag, slot)
-	link = link and link.hyperlink or "it"
 	if locks[guid] then
 		locks[guid] = nil
-		ns.Print(("Unlocked %s."):format(link))
 	else
 		locks[guid] = { bag, slot }
-		ns.Print(("Locked %s: sorting leaves it where it is."):format(link))
 	end
 	Changed()
 end
 
--- bag, slot: where it is (none for a bank snapshot's item).
+-- When a mark can't be made: in the error text at the top of the screen.
+local function Refuse(text)
+	UIErrorsFrame:AddMessage(text, 1, 0.1, 0.1)
+end
+
+-- bag, slot: where it is (none for a bank snapshot's item). The link isn't
+-- used now (no message when it works).
 function Marks.ToggleSell(itemID, link, bag, slot)
 	if not itemID then return end
-	link = link or "It"
 	local guid = bag and IsGear(itemID) and GUIDAt(bag, slot)
 	if sell[itemID] then
 		sell[itemID] = nil
-		ns.Print(("%s is no longer junk."):format(link))
 	elseif guid and sellGear[guid] then
 		sellGear[guid] = nil
-		ns.Print(("%s is no longer junk."):format(link))
 	elseif select(11, API.GetItemInfo(itemID)) == 0 then
-		ns.Print(("%s can't be sold."):format(link))
+		Refuse("Can't be sold.")
+		return
 	elseif IsGear(itemID) then
 		if not guid then
-			ns.Print("Mark gear in your bags, or at the bank.")
+			Refuse("Mark gear in your bags, or at the bank.")
 			return
 		end
 		sellGear[guid] = { bag, slot }
-		ns.Print(("%s marked as junk: sold with your junk."):format(link))
 	else
 		sell[itemID] = true
-		ns.Print(("%s marked as junk: sold with your junk, now and whenever you get more."):format(link))
 	end
 	Changed()
 end

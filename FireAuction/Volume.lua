@@ -25,7 +25,8 @@ local KEEP = 14 * 86400
 
 local last = {} -- [house] = { t, groups } the previous scan
 
--- groups: { [itemID] = { ["seller|unit price"] = { count, shortest band } } } (Scan.lua)
+-- groups: { [itemID] = { ["seller|unit price"] or unit price = { count, shortest band } } }
+-- (Scan.lua: just the price when the seller isn't given)
 -- Returns what went, { [itemID] = units } (items with none left out), and
 -- the seconds since the scan it's compared with; nil without one.
 function Volume.Scanned(house, groups)
@@ -54,7 +55,7 @@ function Volume.Scanned(house, groups)
 		local after = groups[id] or {}
 		local gone, own, hadOwn = 0, 0, false
 		for key, e in pairs(before) do
-			local isOwn = mine and key:sub(1, #mine) == mine
+			local isOwn = mine and type(key) == "string" and key:sub(1, #mine) == mine
 			if isOwn then hadOwn = true end
 			local left = after[key] and after[key][1] or 0
 			-- Gone, with too much time left to have run out.

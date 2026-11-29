@@ -214,14 +214,13 @@ function Cat.Put(itemID, catId, link, bag, slot)
 		return
 	end
 	if quality == 0 then
-		ns.Print(("%s is grey: always junk."):format(link))
+		UIErrorsFrame:AddMessage("Grey items are always junk.", 1, 0.1, 0.1)
 		return
 	end
 	if Marks.IsForSale(itemID, bag, slot) then Marks.ToggleSell(itemID, link, bag, slot) end
 	local items = ns.db.categoryItems
 	items[itemID] = nil
 	if Cat.RuleOf(itemID) ~= catId then items[itemID] = catId end
-	ns.Print(("%s goes in %s."):format(link, Cat.Name(catId)))
 	Cat.Changed()
 end
 

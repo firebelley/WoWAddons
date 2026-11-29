@@ -11,7 +11,10 @@ local AH = C_AuctionHouse
 local Scan = { state = "idle" } -- idle, waiting (asked), settling (data arriving), reading
 ns.Scan = Scan
 
-local CHUNK = 2000   -- auctions read per frame
+-- Reading takes this much of each frame, however many auctions that is: a
+-- fixed 2000 a frame took long enough to make text across the interface
+-- (quest tracker, input boxes) flicker while it ran.
+local BUDGET = 5     -- milliseconds of reading a frame
 local SETTLE = 1     -- seconds to wait after the last "data arrived" before reading
 local TIMEOUT = 30   -- seconds without an answer before giving up
 
@@ -55,7 +58,12 @@ local function ListingKey(buyout, count, bid)
 	return ("%.0f,%d,%.0f"):format(buyout, count, bid)
 end
 
--- groups: for Volume.lua, { [itemID] = { ["seller|unit price"] = { count, shortest time-left band } } }
+-- groups: for Volume.lua, { [itemID] = { [key] = { count, shortest time-left band } } },
+-- key "seller|unit price" - or just the unit price when the seller isn't
+-- given (always, on Forever): a number, no new string for every auction.
+-- Listings are counted as { [buyout] = { [stack] = auctions } } while
+-- reading, and made into ListingKey's keys once at the end (one string per
+-- different listing, not per auction).
 local function ReadOne(i, prices, bidOnly, groups)
 	local ok, name, _, count, _, _, _, _, minBid, _, buyout, bidAmount, _, _, owner, _, _, itemID =
 		pcall(AH.GetReplicateItemInfo, i)
@@ -65,21 +73,26 @@ local function ReadOne(i, prices, bidOnly, groups)
 		local unit = buyout / count
 		local p = prices[itemID]
 		if not p then
-			p = { low = unit, qty = 0, list = {} }
+			p = { low = unit, qty = 0, counts = {} }
 			prices[itemID] = p
 		elseif unit < p.low then
 			p.low = unit
 		end
 		p.qty = p.qty + count
 		if name and name ~= "" then p.name = name end
-		local key = ListingKey(buyout, count, 0)
-		p.list[key] = (p.list[key] or 0) + 1
+		local stacks = p.counts[buyout]
+		if not stacks then
+			stacks = {}
+			p.counts[buyout] = stacks
+		end
+		stacks[count] = (stacks[count] or 0) + 1
 		local g = groups[itemID]
 		if not g then
 			g = {}
 			groups[itemID] = g
 		end
-		local gkey = (type(owner) == "string" and owner or "?") .. "|" .. math.floor(unit + 0.5)
+		local gkey = math.floor(unit + 0.5)
+		if type(owner) == "string" then gkey = owner .. "|" .. gkey end
 		local e = g[gkey]
 		if not e then
 			e = { 0, 9 }
@@ -106,11 +119,16 @@ end
 -- One frame's share of the reading. (A named function: a new one each frame
 -- would be garbage for the whole scan.)
 local function ReadChunk(self)
-	local stop = math.min(self.index + CHUNK, self.total)
-	for i = self.index, stop do
-		if ReadOne(i, self.prices, self.bidOnly, self.groups) then self.read = self.read + 1 end
+	local stop = debugprofilestop() + BUDGET
+	local i, total = self.index, self.total
+	local prices, bidOnly, groups = self.prices, self.bidOnly, self.groups
+	local read = self.read
+	while i <= total do
+		if ReadOne(i, prices, bidOnly, groups) then read = read + 1 end
+		i = i + 1
+		if i % 64 == 0 and debugprofilestop() > stop then break end
 	end
-	self.index = stop + 1
+	self.index, self.read = i, read
 	if self.index > self.total then
 		-- More may have arrived while reading.
 		local total = AH.GetNumReplicateItems() or 0
@@ -130,8 +148,16 @@ reader:SetScript("OnUpdate", function(self)
 		return
 	end
 	if self.done then
+		-- Each item's listings as ListingKey's keys (see ReadOne).
 		local items = 0
-		for _ in pairs(self.prices) do items = items + 1 end
+		for _, p in pairs(self.prices) do
+			local list = {}
+			for buyout, stacks in pairs(p.counts) do
+				for count, n in pairs(stacks) do list[ListingKey(buyout, count, 0)] = n end
+			end
+			p.list, p.counts = list, nil
+			items = items + 1
+		end
 		-- Bid-only listings go with items that have a price.
 		for id, list in pairs(self.bidOnly) do
 			local p = self.prices[id]
