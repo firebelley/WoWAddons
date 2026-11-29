@@ -124,11 +124,44 @@ end
 ---------------------------------------------------------------------------
 -- Tooltips
 ---------------------------------------------------------------------------
+local function DropName(id)
+	local name = GetItemInfo(id)
+	if not name and C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+	local quality = C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+	local c = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+	name = name or ("item " .. id)
+	return c and c.hex and (c.hex .. name .. "|r") or name
+end
+
+local function Chance(p)
+	local pct = p * 100
+	local whole = math.floor(pct + 0.5)
+	if math.abs(pct - whole) > 0.05 then return ("%.1f%%"):format(pct) end -- 0.5%, 99.5%
+	return ("%d%%"):format(whole)
+end
+
+-- "Disenchant  6g 04s", then each drop the table has: chance, how many,
+-- and what that many sells for on average.
 local function AddLine(tooltip, itemID)
 	if not itemID or not (tooltip == GameTooltip or tooltip == ItemRefTooltip) then return end
 	local value = ns.Value(itemID)
 	if not value then return end
 	tooltip:AddDoubleLine("Disenchant", ns.Money(value), 1, 0.82, 0, 1, 1, 1)
+	local kind, itemLevel = ns.Kind(itemID)
+	local band = ns.Band(kind, itemLevel)
+	local drops = {}
+	for _, o in ipairs(band.outputs) do drops[#drops + 1] = o end
+	table.sort(drops, function(a, b) return a[1] > b[1] end)
+	local cut = 1 - FireAuction.Cut()
+	for _, o in ipairs(drops) do
+		local chance, id, fewest, most = o[1], o[2], o[3], o[4]
+		local count = fewest == most and "" or (fewest .. "-" .. most .. " ")
+		if fewest == most and fewest > 1 then count = fewest .. " " end
+		local market = FireAuction.Price(id)
+		local right = market and ns.Money(market * (fewest + most) / 2 * cut) or "|cff999999no price|r"
+		tooltip:AddDoubleLine(("   |cff999999%s|r  %s%s"):format(Chance(chance), count, DropName(id)), right,
+			0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+	end
 end
 
 local function SafeAddLine(tooltip, itemID)
