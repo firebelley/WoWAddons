@@ -254,6 +254,7 @@ function Guild.DrawMinimap(holder, map, px, py, perYard, cos, sin, half)
 			SetDot(f, name, m)
 			f:SetSize(size, size)
 			f:SetFrameLevel(holder:GetFrameLevel()) -- under the pins
+			f:SetAlpha(ns.Minimap.Alpha(x, y, size)) -- (see-through over your arrow)
 			f:ClearAllPoints()
 			f:SetPoint("CENTER", Minimap, "CENTER", x, y)
 			f:Show()

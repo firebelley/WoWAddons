@@ -332,6 +332,88 @@ function ns.Remove(owner, id)
 	Changed()
 end
 
+-- Adds many pins on one map (points: { x, y } as shares of the map), sent to
+-- the group together. A spot you have a pin on already is skipped. Gives how
+-- many were added, how many were skipped, and whether the pin limit stopped it.
+function ns.AddMany(map, points)
+	local have = {}
+	for _, pin in pairs(ns.mine) do
+		if pin.map == map then have[Pack(0, pin)] = true end
+	end
+	local added, skipped, full = 0, 0, false
+	for _, p in ipairs(points) do
+		local pin = { map = map, x = p[1], y = p[2], t = time() }
+		local key = Pack(0, pin)
+		if have[key] or not ns.CanPlace(map, p[1], p[2]) then
+			skipped = skipped + 1
+		else
+			local id = FreeID()
+			if id > MAX_PER_PLAYER then
+				full = true
+				break
+			end
+			ns.mine[id] = pin
+			have[key] = true
+			added = added + 1
+		end
+	end
+	if added > 0 then
+		SendAll()
+		Changed()
+	end
+	return added, skipped, full
+end
+
+-- Every pin that shows on a map: fn(owner or nil for yours, id, pin).
+local function ForEachOnMap(map, fn)
+	ns.ForEach(function(owner, id, pin)
+		if ns.PosOnMap(pin, map) then fn(owner, id, pin) end
+	end)
+end
+
+-- How many of your pins (others: your group's instead) show on a map.
+function ns.CountOnMap(map, others)
+	local n = 0
+	ForEachOnMap(map, function(owner)
+		if (owner ~= nil) == (others == true) then n = n + 1 end
+	end)
+	return n
+end
+
+-- Removes your pins on a map, for your group too.
+function ns.ClearMyMap(map)
+	local gone = {}
+	ForEachOnMap(map, function(owner, id) if not owner then gone[#gone + 1] = id end end)
+	if #gone == 0 then return end
+	for _, id in ipairs(gone) do ns.mine[id] = nil end
+	SendAll()
+	Changed()
+end
+
+-- Hides your group's pins on a map, just for you (RestoreParty brings them back).
+function ns.ClearPartyMap(map)
+	local gone = {}
+	ForEachOnMap(map, function(owner, id, pin) if owner then gone[#gone + 1] = { owner, id, pin } end end)
+	if #gone == 0 then return end
+	for _, g in ipairs(gone) do
+		hidden[g[1] .. ":" .. g[2]] = Pack(g[2], g[3])
+		ns.shared[g[1]][g[2]] = nil
+	end
+	Changed()
+end
+
+-- Shows your group's pins on a map again: forgets which you hid there, and
+-- asks the group to send their pins (even with sharing yours off).
+function ns.RestorePartyMap(map)
+	for key, packed in pairs(hidden) do
+		local _, pin = Unpack(packed)
+		if pin and ns.PosOnMap(pin, map) then hidden[key] = nil end
+	end
+	local channel = Channel()
+	local send = (C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
+	if channel and send then pcall(send, PREFIX, "H", channel) end
+end
+
 function ns.ClearMine()
 	wipe(ns.mine)
 	SendAll()
@@ -590,6 +672,25 @@ local function Coords(text)
 	return x, y
 end
 ns.Coords = Coords
+
+-- Every coordinate pair in pasted text (a list of { x, y }): one a line, as
+-- Wowhead's "copy all" gives them (lines without two numbers are skipped);
+-- or, all on one line, the numbers taken two at a time (an odd count: none).
+function ns.CoordsList(text)
+	local list = {}
+	if text:find("[\r\n]") then
+		for line in text:gmatch("[^\r\n]+") do
+			local x, y = Coords(line)
+			if x and y then list[#list + 1] = { x, y } end
+		end
+		return list
+	end
+	local nums = {}
+	for n in text:gmatch("%d*%.?%d+") do nums[#nums + 1] = tonumber(n) end
+	if #nums % 2 ~= 0 then return list end
+	for i = 1, #nums, 2 do list[#list + 1] = { nums[i], nums[i + 1] } end
+	return list
+end
 
 SLASH_FIREWAYPOINTS1 = "/fwp"
 SLASH_FIREWAYPOINTS2 = "/firewaypoints"

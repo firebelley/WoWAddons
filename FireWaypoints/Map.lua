@@ -195,34 +195,87 @@ end
 
 ---------------------------------------------------------------------------
 -- The paste box (the map's top right corner): coordinates in any form drop
--- a pin there on the map being looked at - at once when pasted, or on Enter
--- when typed. It empties after each pin, ready for the next.
+-- pins there on the map being looked at - one, or a list one a line (as
+-- Wowhead copies them) - at once when pasted, or on Enter when typed. It
+-- empties after, ready for the next. Next to it, the Pins menu clears your
+-- pins on the map (after asking), or hides and restores your group's there.
 ---------------------------------------------------------------------------
 
 local BOX_WIDTH = 120
+local MENU_WIDTH = 80
 
 local function PlacePasted(box)
 	local text = strtrim(box:GetText() or "")
-	if text == "" then return box:ClearFocus() end
-	local x, y = ns.Coords(text)
-	if not (x and y) then
-		ns.Print("type two numbers, like 45.2, 60.1.")
+	local many = text:find("[\r\n]") ~= nil
+	local function Done()
+		box:SetText("")
+		box:ClearFocus()
+	end
+	if text == "" then return Done() end
+	local list = ns.CoordsList(text)
+	if #list == 0 then
+		ns.Print("paste coordinates, like 45.2, 60.1.")
+		if many then Done() end -- (a pasted list: start over; something typed: keep it to fix)
 		return
 	end
 	local map = WM:GetMapID()
-	if x > 100 or y > 100 or not map then
-		ns.Print("can't place a pin there.")
-		return
-	end
-	if ns.Add(map, x / 100, y / 100) then
-		if SOUNDKIT and SOUNDKIT.UI_MAP_WAYPOINT_CONTROL_CLICK then
-			pcall(PlaySound, SOUNDKIT.UI_MAP_WAYPOINT_CONTROL_CLICK)
-		end
-		box:SetText("")
-		box:ClearFocus()
-	else
+	if not map or not ns.CanPlace(map, 0.5, 0.5) then
 		ns.Print("pins can't go on this map - open a zone's map.")
+		return Done()
 	end
+	local points = {}
+	for _, c in ipairs(list) do
+		if c[1] <= 100 and c[2] <= 100 then points[#points + 1] = { c[1] / 100, c[2] / 100 } end
+	end
+	local added, skipped, full = ns.AddMany(map, points)
+	skipped = skipped + #list - #points
+	Done()
+	if added > 0 and SOUNDKIT and SOUNDKIT.UI_MAP_WAYPOINT_CONTROL_CLICK then
+		pcall(PlaySound, SOUNDKIT.UI_MAP_WAYPOINT_CONTROL_CLICK)
+	end
+	if full then
+		ns.Print(("%d pin%s added - that's the most you can have."):format(added, added == 1 and "" or "s"))
+	elseif #list > 1 or skipped > 0 then
+		ns.Print(("%d pin%s added%s."):format(added, added == 1 and "" or "s",
+			skipped > 0 and (" (%d already there or off the map)"):format(skipped) or ""))
+	end
+end
+
+StaticPopupDialogs = StaticPopupDialogs or {}
+StaticPopupDialogs.FIREWAYPOINTS_CLEAR_MAP = {
+	text = "%s",
+	button1 = YES or "Yes",
+	button2 = NO or "No",
+	OnAccept = function(_, map) if map then ns.ClearMyMap(map) end end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	preferredIndex = 3,
+}
+
+local function AskClearMine()
+	local map = WM:GetMapID()
+	local n = map and ns.CountOnMap(map) or 0
+	if n == 0 then return end
+	local question = ("Remove your %d pin%s on %s?"):format(n, n == 1 and "" or "s", ns.MapName(map))
+	local dialog = StaticPopup_Show("FIREWAYPOINTS_CLEAR_MAP", question)
+	if dialog then dialog.data = map end
+end
+
+-- The Pins menu, made each time it opens (so what's greyed out is current).
+local function PinsMenu(_, root)
+	local map = WM:GetMapID()
+	local grouped = IsInGroup()
+	local mine = root:CreateButton("Clear my pins", AskClearMine)
+	mine:SetEnabled(map ~= nil and ns.CountOnMap(map) > 0)
+	local clear = root:CreateButton("Clear party pins", function()
+		if map then ns.ClearPartyMap(map) end
+	end)
+	clear:SetEnabled(grouped and map ~= nil)
+	local restore = root:CreateButton("Restore party pins", function()
+		if map then ns.RestorePartyMap(map) end
+	end)
+	restore:SetEnabled(grouped and map ~= nil)
 end
 
 local function CreatePasteBox()
@@ -233,7 +286,10 @@ local function CreatePasteBox()
 	box:SetSize(BOX_WIDTH, 20)
 	box:SetPoint("TOPRIGHT", container, "TOPRIGHT", -10, -6)
 	box:SetAutoFocus(false)
-	box:SetMaxLetters(60)
+	-- (lines kept, so a pasted list stays one coordinate a line)
+	box:SetMultiLine(true)
+	box:SetMaxLetters(5000)
+	box:SetClipsChildren(true)
 	local hint = box:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	hint:SetPoint("LEFT", 2, 0)
 	hint:SetText("Paste coordinates")
@@ -242,9 +298,11 @@ local function CreatePasteBox()
 	box:SetScript("OnTextChanged", function(self, userInput)
 		local text = self:GetText() or ""
 		local pasted = userInput and #text - before > 1 -- (more than one character at once)
+		-- (Enter in a many-line box may just type a new line)
+		local entered = userInput and #text - before == 1 and text:sub(-1) == "\n"
 		before = #text
 		UpdateHint()
-		if pasted and ns.Coords(text) then PlacePasted(self) end
+		if entered or (pasted and #ns.CoordsList(text) > 0) then PlacePasted(self) end
 	end)
 	box:SetScript("OnEnterPressed", PlacePasted)
 	box:SetScript("OnEscapePressed", function(self)
@@ -256,11 +314,28 @@ local function CreatePasteBox()
 	box:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Paste coordinates", 1, 1, 1)
-		GameTooltip:AddLine("Drops a pin there on this map.", nil, nil, nil, true)
+		GameTooltip:AddLine("One, or a list one a line. Pins drop on this map.", nil, nil, nil, true)
 		GameTooltip:Show()
 	end)
 	box:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	UpdateHint()
+
+	-- The Pins menu: the game's dropdown; else a button opening the same menu.
+	local parent = WM.BorderFrame or WM
+	local ok, menu = pcall(CreateFrame, "DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
+	if ok and menu and menu.SetupMenu then
+		menu:SetWidth(MENU_WIDTH)
+		menu:SetDefaultText("Pins")
+		menu:SetupMenu(PinsMenu)
+	else
+		menu = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+		menu:SetSize(MENU_WIDTH, 22)
+		menu:SetText("Pins")
+		menu:SetScript("OnClick", function(self)
+			if MenuUtil and MenuUtil.CreateContextMenu then MenuUtil.CreateContextMenu(self, PinsMenu) else AskClearMine() end
+		end)
+	end
+	menu:SetPoint("RIGHT", box, "LEFT", -8, 0)
 end
 
 local function Setup()

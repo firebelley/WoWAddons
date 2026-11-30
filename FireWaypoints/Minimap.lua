@@ -8,6 +8,10 @@ ns.Minimap = Minimap_
 
 local SIZE = 16
 local EDGE_SIZE = 12
+-- The game draws your arrow in the minimap itself, under anything an addon
+-- puts on it: an icon over it goes see-through so the arrow shows.
+local ARROW_CLEAR = 8   -- the arrow's reach from the centre
+local OVER_ARROW_ALPHA = 0.3
 -- The arrow to the tracked pin: the game's navigation arrow (points up), at
 -- its own size; else the minimap's guide arrow.
 local ARROW_ATLAS = "Navigation-Tracked-Arrow"
@@ -40,6 +44,13 @@ local function Facing()
 end
 
 Minimap_.Radius, Minimap_.Facing = Radius, Facing -- (Quests.lua draws with these too)
+
+-- How see-through an icon of size at x, y (from the minimap's centre) is:
+-- faded where it covers your arrow.
+function Minimap_.Alpha(x, y, size)
+	local reach = size / 2 + ARROW_CLEAR
+	return (x * x + y * y < reach * reach) and OVER_ARROW_ALPHA or 1
+end
 
 local function HideAll(from)
 	for i = from or 1, #pool do pool[i]:Hide() end
@@ -100,7 +111,7 @@ local function Update()
 		end
 		ns.SetPinFrame(f, owner, id, pin)
 		f:SetSize(off and edgeSize or size, off and edgeSize or size)
-		f:SetAlpha(off and 0.6 or 1)
+		f:SetAlpha(off and 0.6 or Minimap_.Alpha(x, y, size))
 		f.label:SetShown(not off)
 		f:ClearAllPoints()
 		f:SetPoint("CENTER", Minimap, "CENTER", x, y)
