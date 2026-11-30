@@ -28,6 +28,7 @@ Gold.lua
 Volume.lua
 Archive.lua
 Flip.lua
+Alerts.lua
 Sync.lua
 Options.lua
 API.lua

@@ -681,6 +681,7 @@ local function Merge(st, realm, id, p, q, s, m, dayPrices)
 			-- A scan you didn't have: it counts toward its day, like yours.
 			local day = floor(s / 86400)
 			if day >= oldest and day <= today then ns.Data.AddScan(rec, day, m, q) end
+			if not new and ns.Alerts then ns.Alerts.Check(realm, st.house, id, rec) end
 		end
 	end
 	for day, theirs in pairs(dayPrices) do

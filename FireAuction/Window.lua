@@ -26,6 +26,7 @@ local SORTS = {
 	{ key = "rising", label = "Rising" },
 	{ key = "falling", label = "Falling" },
 	{ key = "flip", label = "Flip" },
+	{ key = "alerts", label = "Alerts" },
 }
 local sortIndex = 1
 
@@ -106,8 +107,10 @@ local function BuildResults()
 				local ok, v = ns.SafeCall(valueOf, id, View())
 				entry.score = ok and type(v) == "number" and v or nil
 			end
-			-- Rising/falling/flip and added sorts only list items with one - except favorites, which always show.
-			if (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
+			-- Rising/falling/flip/alerts and added sorts only list items with one - except favorites, which always show.
+			if sort == "alerts" then
+				if realm.alerts and realm.alerts[id] or entry.fav then results[#results + 1] = entry end
+			elseif (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
 				or entry.pct or entry.score or entry.fav then
 				results[#results + 1] = entry
 			end
@@ -176,6 +179,8 @@ local function UpdateRows()
 		elseif SORTS[sortIndex].key == "flip" then
 			countText:SetText(ns.Flip.Working(View()) and "Working out flips..."
 				or "No flips yet - it needs scans from a few days.")
+		elseif SORTS[sortIndex].key == "alerts" then
+			countText:SetText("No alerts - pick an item, then Set alert.")
 		elseif SORTS[sortIndex].empty then
 			countText:SetText(SORTS[sortIndex].empty .. scanned)
 		else
@@ -643,6 +648,8 @@ local function UpdateDetail()
 		detail.text:SetText(next(results) and "Pick an item on the left." or "")
 		graph:Hide()
 		detail.more:Hide()
+		detail.alert:Hide()
+		ns.Alerts.CloseEditor()
 		return
 	end
 	detail.icon:SetTexture(ItemIcon(selected))
@@ -665,6 +672,8 @@ local function UpdateDetail()
 		info[#info + 1] = ("%s: |cff999999none listed (was|r %s|cff999999)|r"):format(label, ns.Money(market))
 	end
 	info[#info + 1] = "|cff999999Seen " .. ns.TimeAgo(rec.s) .. "|r"
+	local alert = ns.Alerts.Text(ns.Alerts.Get(selected, View()))
+	if alert then info[#info + 1] = "|cffffd200Alert:|r " .. alert end
 	local pct, projected, _, _, days = ns.Data.Trend(rec)
 	if pct then
 		local span = days == 1 and "day" or (days .. " days")
@@ -704,12 +713,15 @@ local function UpdateDetail()
 	detail.text:SetText(table.concat(info, "\n"))
 	detail.more:Show()
 	detail.more:Update()
+	detail.alert:SetText(alert and "Edit alert" or "Set alert")
+	detail.alert:Show()
 	ns.SafeCall(UpdateListPanel)
 	graph:Show()
 	DrawGraph(rec)
 end
 
 function Window.Select(itemID)
+	if itemID ~= selected then ns.Alerts.CloseEditor() end
 	selected = itemID
 	UpdateRows()
 	UpdateDetail()
@@ -851,7 +863,7 @@ local function Build()
 	sortButton:HookScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("Sort by", 1, 1, 1)
-		GameTooltip:AddLine("Name, price, the biggest price rises / falls over the trend period, or flips: items that dip and come back up within a day.", nil, nil, nil, true)
+		GameTooltip:AddLine("Name, price, the biggest price rises / falls over the trend period, flips (items that dip and come back up within a day), or items with an alert.", nil, nil, nil, true)
 		for _, s in ipairs(SORTS) do
 			if s.help then GameTooltip:AddLine(s.label .. ": " .. s.help, nil, nil, nil, true) end
 		end
@@ -1013,6 +1025,23 @@ local function Build()
 	end
 	detail.more = more
 
+	-- "Set alert": tells you when the market price goes past what you set (Alerts.lua).
+	local alertButton = CreateFrame("Button", nil, right, "UIPanelButtonTemplate")
+	alertButton:SetSize(100, 22)
+	alertButton:SetPoint("LEFT", more, "RIGHT", 6, 0)
+	alertButton:SetScript("OnClick", function(self)
+		if selected then ns.Alerts.Edit(selected, View(), self) end
+	end)
+	ns.ClickSound(alertButton)
+	alertButton:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Price alert", 1, 1, 1)
+		GameTooltip:AddLine("Tells you when a scan or a guild sync has this item's market price at or below / at or above your price.", nil, nil, nil, true)
+		GameTooltip:Show()
+	end)
+	alertButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	detail.alert = alertButton
+
 	-- Graph (room on the left for price labels, below for dates)
 	graph = CreateFrame("Frame", nil, right)
 	graph:SetPoint("BOTTOMLEFT", 64, 20)
@@ -1065,6 +1094,7 @@ local function Build()
 		UpdateRows()
 		ns.SafeCall(UpdateDetail)
 	end)
+	prices:HookScript("OnHide", function() ns.Alerts.CloseEditor() end) -- (also when the window closes)
 
 	-- Tabs along the bottom: Prices, Profit.
 	profit = ns.Profit.Build(f)

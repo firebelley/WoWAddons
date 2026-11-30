@@ -108,6 +108,7 @@ function Data.CommitScan(prices, complete, house)
 	end
 	realm.lastScan = now
 	Data.Prune(house)
+	if ns.Alerts then ns.SafeCall(ns.Alerts.CheckAll, house) end
 end
 
 -- Moves the old td/n into dn.
