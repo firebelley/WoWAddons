@@ -73,6 +73,18 @@ local function MergeRealm(a, b)
 	for _, k in ipairs({ "lastScan", "lastRequest", "syncedFull" }) do
 		a[k] = math.max(a[k] or 0, b[k] or 0)
 	end
+	-- Mixed latest prices aren't one scan's any more (Sync.lua won't pass
+	-- them on as one); each day holds both sides' scans.
+	a.held, b.held = nil, nil
+	-- (Without both: worked out again from the days, Data.InitScans.)
+	if a.scans and b.scans then
+		for day, set in pairs(b.scans) do
+			for _, t in ipairs(set) do Data.AddScanTime(a, day, t) end
+		end
+	else
+		a.scans = nil
+	end
+	b.scans = nil
 	if b.vol and b.vol.cover then
 		a.vol = a.vol or {}
 		a.vol.cover = a.vol.cover or {}

@@ -6,67 +6,74 @@
 -- game allows - and paused whenever the game says to wait (boss fights).
 --
 -- How it works
---   * After you scan, the new prices go out to the guild ("push").
+--   * Each day's history is the average of that day's scans, and every copy
+--     keeps which scans those are (Data.lua realm.scans). So two copies can
+--     tell exactly who has what: the same scans means the same day.
+--   * After you scan, the scan goes out to the guild ("push"): the latest
+--     prices, which everyone also adds to the day, just as you did.
 --   * A little after you log in, you send a summary for each auction house
---     ("hello"): when your newest scan is from, and a checksum of each day's
---     prices. Members whose data differs answer with theirs ("offer"). You
---     ask one of them for each day that differs ("go"), and send your own.
---   * Per item the newest scan wins. A scan new to you also counts toward
---     that day's price, like your own scans do.
---   * A day's price from someone else replaces yours when it averages more
---     scans (the same number: the higher price), so everyone ends up with
---     the same history.
---   * A push or reply that arrives complete also marks items as not listed
---     when they weren't in that scan, like your own full scans do.
+--     ("hello"): the scan your latest prices are from, and a checksum of
+--     each day's scans. Members who differ answer with which scans they
+--     have on those days ("offer"). Then each side gets only what it's
+--     missing: you ask for it ("go"), or send yours.
+--   * A day from someone else, by its scans against yours: all of yours and
+--     more - it replaces yours; none of yours - the two are added together;
+--     some of each - the one with more scans wins (both end up the same).
+--     Fewer than yours or the same: nothing to do.
+--   * The newest full scan's prices win, per item. A full scan newer than
+--     everything you have also marks what wasn't in it as not listed.
 --
 -- Messages (prefix "FireAH") start with their kind and the protocol version,
 -- then the sender's session id (3 characters, random per session). Numbers
 -- are variable-length: 5 bits per character, with a "more follows" flag, in a
--- 64-character alphabet of letters, digits, "-" and "_". History prices are
--- 2 characters each, on a log scale (within about 0.3% of the real price).
---   H realm house summary                    hello
---   O realm house target summary             offer, answering a hello
---   G realm house target since+1 days        go: send me these
---   B realm house stream T base flags days   a stream begins
---   D stream seq records...                  stream data (each message stands alone)
---   E stream messages records                the stream is over
--- summary = newest-scan today K checksum*K (3 characters per day, the last K
---   days; 0 for a day without prices)
--- record  = id-gap mask [price qty age market] (dayprice scans listed low high
---           listedlow listedhigh)...
---   (mask bit 1: the latest prices follow - lowest, how many, how old, and the
---   market price; bit j+1: a price for the stream's day j - the day's market
---   price, how many scans it averages, how many were listed, and the day's
---   range: lowest and highest market price, fewest and most listed (0: not
---   known))
+-- 64-character alphabet of letters, digits, "-" and "_". A scan in a day is
+-- 3 characters: seconds into the (UTC) day, or 86400 and up for a day kept
+-- before version 6 (Data.InitScans).
+-- Day prices are 2 characters, on a log scale (within about 0.3%).
+--   H house held today K checksum*K           hello (3 characters a day)
+--   O house target more held today entry...   offer (entry: days back,
+--                                             scans, scan*n; more: 1 if
+--                                             another part follows)
+--   G house target scan days                  go: send me your latest
+--                                             scan (1/0) and these days
+--   B stream house S time items               a scan's stream begins
+--   B stream house Y day scans scan...        a day's stream begins
+--   I stream scan...                          the rest of the day's scans
+--   D stream seq records...                   stream data
+--   E stream messages                         the stream is over
+-- scan record: id-gap lowest market-lowest listed
+-- day record:  id-gap price scans listed low high fewest most
+--   (low/high as steps from the price on its log scale, fewest/most as the
+--   difference from listed; 0 for low: no range)
+-- A stream is used once it's all there; one with messages missing is
+-- dropped (a scan's latest prices are still taken) and asked for again.
 --
--- Version 2 added the market price, version 3 the scans per day, version 4
--- how many were listed each day, version 5 each day's range. A day's range
--- from someone else widens yours (lower low, higher high), so everyone ends
--- up with the same. Versions
--- don't mix: messages from another version are ignored, and you're told once
--- (per member) that someone needs to update.
+-- Version 6 (this) replaced the per-item checksums of 2-5. Versions don't
+-- mix: messages from another version are ignored, and you're told once (per
+-- member) that someone needs to update.
 local _, ns = ...
 
 local Sync = {}
 ns.Sync = Sync
 
 local PREFIX = "FireAH"
-local VERSION = 5
+local VERSION = 6
 local MAX_LEN = 250      -- characters per message (the game allows 255)
 local MAX_DAYS = 60      -- days of history compared and shared
 local HELLO_DELAY = 12   -- seconds after logging in
-local OFFER_WAIT = 6     -- how long a hello collects offers
+local OFFER_WAIT = 8     -- how long a hello collects offers
 local LATE_OFFERS = 120  -- ...and answers late ones until
 local RATE = 1           -- messages per second, sustained
 local BURST = 4          -- ...after a quiet spell
 local RETRY = 5          -- seconds to wait when the game won't send yet
 local STALE = 180        -- an incoming stream silent this long is over
+local LOG_QUIET = 10     -- a member's sync is reported once nothing more comes for this long
 local LOG = true         -- for now: say in chat when a sync finishes
 
 local HOUSES = { "faction", "neutral" }
 local HOUSE_CHAR = { faction = "F", neutral = "N" }
 local CHAR_HOUSE = { F = "faction", N = "neutral" }
+local DAY = 86400
 
 local floor, byte = math.floor, string.byte
 
@@ -98,6 +105,15 @@ local function Num(n)
 	return out .. ENC[n]
 end
 
+-- Any whole number, as a non-negative one (0, -1, 1, -2, ... -> 0, 1, 2, 3, ...).
+local function Zig(n) return n >= 0 and 2 * n or -2 * n - 1 end
+local function Unzig(n) return n % 2 == 0 and n / 2 or -(n + 1) / 2 end
+
+-- 18 bits in 3 characters.
+local function Three(v)
+	return ENC[floor(v / 4096)] .. ENC[floor(v / 64) % 64] .. ENC[v % 64]
+end
+
 -- k on/off flags, 6 per character.
 local function Bits(flags, k)
 	local out = {}
@@ -118,16 +134,10 @@ local function Code(p)
 	return code > 4095 and 4095 or code
 end
 
-local function Decode(code) return floor(math.exp(code * LOG_STEP) + 0.5) end
-
-local function Price12(p)
-	local code = Code(p)
-	return ENC[floor(code / 64)] .. ENC[code % 64]
+local function Decode(code)
+	if code < 0 then code = 0 elseif code > 4095 then code = 4095 end
+	return floor(math.exp(code * LOG_STEP) + 0.5)
 end
-
--- The price as it arrives at the other end. Comparing these, a price and its
--- copy are equal (Quantize(Quantize(p)) == Quantize(p)).
-local function Quantize(p) return Decode(Code(p)) end
 
 -- Sorted list of days -> first, span, flags.
 local function DaysText(days)
@@ -138,6 +148,10 @@ local function DaysText(days)
 	for _, d in ipairs(days) do flags[d - first + 1] = true end
 	return Num(first) .. Num(span) .. Bits(flags, span)
 end
+
+-- A scan in a day, on the wire and back (made-up ones, negative, from 86400).
+local function Wire(t, day) return t < 0 and DAY - 1 - t or t - day * DAY end
+local function Unwire(v, day) return v >= DAY and DAY - 1 - v or day * DAY + v end
 
 local Reader = {}
 Reader.__index = Reader
@@ -154,6 +168,8 @@ function Reader:Take(n)
 	self.i = self.i + n
 	return part
 end
+
+function Reader:Rest() return self.s:sub(self.i) end
 
 function Reader:Digit()
 	local v = DEC[byte(self.s, self.i) or 0]
@@ -173,6 +189,10 @@ function Reader:Num()
 	error("number too long")
 end
 
+function Reader:Three()
+	return self:Digit() * 4096 + self:Digit() * 64 + self:Digit()
+end
+
 function Reader:Bits(k)
 	local flags = {}
 	for i = 1, k, 6 do
@@ -183,16 +203,6 @@ function Reader:Bits(k)
 		end
 	end
 	return flags
-end
-
-function Reader:Price12()
-	return Decode(self:Digit() * 64 + self:Digit())
-end
-
--- The same, nil for 0 (not known).
-function Reader:Price12OrNil()
-	local code = self:Digit() * 64 + self:Digit()
-	return code > 0 and Decode(code) or nil
 end
 
 function Reader:Days()
@@ -211,21 +221,6 @@ end
 ---------------------------------------------------------------------------
 local node = ENC[math.random(0, 63)] .. ENC[math.random(0, 63)] .. ENC[math.random(0, 63)]
 
--- Messages have two characters where a realm tag used to go: FireAuction
--- worked it out from the realm's name, and dropped messages tagged otherwise.
--- Once Forever's realm name went blank (Realm.lua), copies that remembered the
--- name and copies that didn't tagged theirs differently, and each dropped the
--- other's without a word. A guild shares one auction house, so it isn't
--- needed: always "00" - what a blank name gave, which copies from before this
--- send and still check for, so they take ours - and what comes in is skipped.
--- TODO (added 2026-11-29): a stopgap. Once everyone in the guild runs a
--- version with TAG, remove it entirely: drop these two characters from the
--- H/O/G/B messages (SummaryText, NextStreamMessage, Decide) and the
--- r:Take(2) that skips them (OnBegin, OnHello, OnOffer, OnGo), and raise
--- VERSION - the message layout changes, so older copies must be told to
--- update (OtherVersion does that).
-local TAG = "00"
-
 local function IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) and true or false end
 
 local function ShortName(sender)
@@ -237,29 +232,9 @@ local function ShortName(sender)
 end
 
 ---------------------------------------------------------------------------
--- Our data
----------------------------------------------------------------------------
-local function Today() return ns.Data.Today() end
-
--- The newest complete scan we have, ours or a guild member's.
-local function Full(realm) return (ns.LastScan(realm)) end
-
-local function WindowDays() return math.min(ns.db.historyDays or 30, MAX_DAYS) end
-
--- A day's checksum: the sum of one number per item, worked out from the item,
--- its price, how many scans that averages and how many were listed. 18 bits
--- (3 characters).
-local HASH = 2 ^ 18
-local function ItemHash(id, price, scans, listed, pl, ph, ql, qh)
-	local v = (id * 7919 + Quantize(price) * 104729 + scans * 1299709 + (listed or 0) * 15485863
-		+ (pl and Quantize(pl) or 0) * 3 + (ph and Quantize(ph) or 0) * 7 + (ql or 0) * 11 + (qh or 0) * 13) % 1000003
-	return (v * v + id) % HASH
-end
-
----------------------------------------------------------------------------
--- Background work: a summary reads every day of every item - with thousands
--- of items, far too much for one frame (the game hitches). Run in
--- InBackground, it's worked out a few milliseconds per frame instead.
+-- Background work: anything that reads every item is far too much for one
+-- frame with thousands of them (the game hitches). Run in InBackground, it's
+-- worked out a few milliseconds per frame instead.
 ---------------------------------------------------------------------------
 local SLICE_MS = 3
 local sliceStart = 0
@@ -285,59 +260,86 @@ worker:SetScript("OnUpdate", function()
 end)
 
 -- Runs fn over as many frames as it needs, after the ones queued before it.
+-- (One at a time: jobs never overlap each other.)
 local function InBackground(fn)
 	jobs[#jobs + 1] = coroutine.create(fn)
 	worker:Show()
 end
 
--- { full, today, k, hashes = { [day] = checksum } }
-local function Summary(house)
+---------------------------------------------------------------------------
+-- Our data
+---------------------------------------------------------------------------
+local function Today() return ns.Data.Today() end
+local function WindowDays() return math.min(ns.db.historyDays or 30, MAX_DAYS) end
+local function Held(realm) return realm.held or 0 end
+
+-- The realm, its scans worked out (in the background: may pause).
+local function Ready(house)
 	local realm = ns.Realm(house)
-	if not realm then return nil end
-	local today, k = Today(), WindowDays()
-	local from = today - k + 1
-	local hashes = {}
-	-- The IDs first: items can come and go between slices.
-	local ids, n = {}, 0
-	for id in pairs(realm.items) do
-		n = n + 1
-		ids[n] = id
-	end
-	for i = 1, n do
-		local id = ids[i]
-		local rec = realm.items[id]
-		if rec then
-			for day, price in pairs(rec.d) do
-				if day >= from and day <= today then
-					hashes[day] = ((hashes[day] or 0) + ItemHash(id, price, ns.Data.Scans(rec, day), ns.Data.Listed(rec, day),
-						ns.Data.Range(rec, day))) % HASH
-				end
-			end
-		end
-		if i % 50 == 0 then Pause() end
-	end
-	return { full = Full(realm), today = today, k = k, hashes = hashes }
+	if realm then ns.Data.InitScans(realm, coroutine.running() and Pause or nil) end
+	return realm
 end
 
-local function SummaryText(kind, house, sum, target)
-	local parts = { kind, ENC[VERSION], node, TAG, HOUSE_CHAR[house], target or "",
-		Num(sum.full), Num(sum.today), Num(sum.k) }
-	for i = 0, sum.k - 1 do
-		local h = sum.hashes[sum.today - sum.k + 1 + i] or 0
-		parts[#parts + 1] = ENC[floor(h / 4096)] .. ENC[floor(h / 64) % 64] .. ENC[h % 64]
+-- A day's scans as one number (18 bits; 0 = none).
+local function SetHash(set)
+	if not set or #set == 0 then return 0 end
+	local h = 0
+	for _, t in ipairs(set) do h = (h + (t % 2147483647) * 16807 % 2147483647) % 262143 end
+	return h + 1
+end
+
+local function Common(a, b)
+	local has = {}
+	for _, t in ipairs(b) do has[t] = true end
+	local n = 0
+	for _, t in ipairs(a) do
+		if has[t] then n = n + 1 end
 	end
+	return n
+end
+
+-- Of two different days' scans, the one that wins: more scans; as many,
+-- the later first different scan. Everyone picks the same.
+local function Outranks(a, b)
+	if #a ~= #b then return #a > #b end
+	for i = 1, #a do
+		if a[i] ~= b[i] then return a[i] > b[i] end
+	end
+	return false
+end
+
+-- What a day from someone (theirs: its scans) does to ours (mine): "replace",
+-- "add", or nil (we have it all, or ours wins).
+local function Outcome(theirs, mine)
+	mine = mine or {}
+	if not theirs or #theirs == 0 then return nil end
+	local common = Common(theirs, mine)
+	if common == #theirs then return nil end
+	if common == #mine then return "replace" end
+	if common == 0 then return "add" end
+	return Outranks(theirs, mine) and "replace" or nil
+end
+
+-- { held, today, k, hashes = { [day] = hash } }
+local function Summary(house)
+	local realm = Ready(house)
+	if not realm then return nil end
+	local today, k = Today(), WindowDays()
+	local hashes = {}
+	for d = today - k + 1, today do hashes[d] = SetHash(realm.scans[d]) end
+	return { held = Held(realm), today = today, k = k, hashes = hashes }
+end
+
+local function SummaryText(house, sum)
+	local parts = { "H", ENC[VERSION], node, HOUSE_CHAR[house], Num(sum.held), Num(sum.today), Num(sum.k) }
+	for d = sum.today - sum.k + 1, sum.today do parts[#parts + 1] = Three(sum.hashes[d] or 0) end
 	return table.concat(parts)
 end
 
 local function ReadSummary(r)
-	local sum = { full = r:Num(), today = r:Num(), k = r:Num(), hashes = {} }
+	local sum = { held = r:Num(), today = r:Num(), k = r:Num(), hashes = {} }
 	if sum.k > MAX_DAYS then error("too many days") end
-	for i = 0, sum.k - 1 do
-		local h = r:Digit() * 4096
-		h = h + r:Digit() * 64
-		h = h + r:Digit()
-		if h > 0 then sum.hashes[sum.today - sum.k + 1 + i] = h end
-	end
+	for d = sum.today - sum.k + 1, sum.today do sum.hashes[d] = r:Three() end
 	return sum
 end
 
@@ -351,9 +353,9 @@ local function SharedDays(a, b)
 end
 
 local function Differs(mine, theirs)
-	if mine.full ~= theirs.full then return true end
+	if mine.held ~= theirs.held then return true end
 	for _, d in ipairs(SharedDays(mine, theirs)) do
-		if (mine.hashes[d] or 0) ~= (theirs.hashes[d] or 0) then return true end
+		if mine.hashes[d] ~= theirs.hashes[d] then return true end
 	end
 	return false
 end
@@ -371,10 +373,78 @@ local function DataChanged()
 end
 
 ---------------------------------------------------------------------------
+-- Telling you: one line per member and auction house, once it's all in.
+---------------------------------------------------------------------------
+local function Parts(n)
+	local what = {}
+	if n.scan then
+		what[#what + 1] = ("the latest scan (%d prices%s)"):format(n.scan,
+			(n.gone or 0) > 0 and (", " .. n.gone .. " no longer listed") or "")
+	end
+	if n.days > 0 then
+		what[#what + 1] = ("%d day%s of history (%d prices)"):format(n.days, n.days == 1 and "" or "s", n.prices)
+	end
+	return table.concat(what, " and ")
+end
+
+local heard = {} -- [from .. house] = { from, house, scan, gone, days, prices, started, missed, token }
+
+local function HeardFlush(key, token)
+	local n = heard[key]
+	if not n or n.token ~= token then return end
+	heard[key] = nil
+	local what = Parts(n)
+	if what == "" and not n.missed then return end
+	Log(("from %s (%s auction house): %s, in %ds%s."):format(n.from, ns.HouseName(n.house),
+		what ~= "" and what or "nothing new", floor(GetTime() - n.started + 0.5),
+		n.missed and (" - " .. n.missed) or ""))
+end
+
+-- A stream from them began (started) or was used (else).
+local function Heard(st, started)
+	local key = st.from .. st.house
+	local n = heard[key]
+	if not n then
+		n = { from = st.from, house = st.house, days = 0, prices = 0, started = st.started, token = 0 }
+		heard[key] = n
+	end
+	n.token = n.token + 1
+	if started then return end
+	if st.kind == "scan" and ((st.updated or 0) > 0 or (st.gone or 0) > 0) then
+		n.scan, n.gone = (n.scan or 0) + st.updated, (n.gone or 0) + (st.gone or 0)
+	elseif st.kind == "day" and st.used then
+		n.days, n.prices = n.days + 1, n.prices + st.used
+	end
+	if st.missed then n.missed = st.missed end
+	local token = n.token
+	C_Timer.After(LOG_QUIET, function() HeardFlush(key, token) end)
+end
+
+local sent = {} -- [house] = { scan, days, prices, started }
+
+local function Sent(s)
+	local n = sent[s.house] or { days = 0, prices = 0, started = s.started or GetTime() }
+	sent[s.house] = n
+	if s.kind == "scan" then n.scan = s.count else n.days, n.prices = n.days + 1, n.prices + s.count end
+end
+
+local function SentFlush(house, streams)
+	for _, s in ipairs(streams) do
+		if s.house == house then return end -- more to come
+	end
+	local n = sent[house]
+	sent[house] = nil
+	if not n then return end
+	Log(("sent %s (%s auction house) to your guild in %ds."):format(Parts(n), ns.HouseName(house),
+		floor(GetTime() - n.started + 0.5)))
+end
+
+---------------------------------------------------------------------------
 -- Sending: small messages first, then streams one at a time, paced.
 ---------------------------------------------------------------------------
 local control, streams = {}, {}
 local tokens, waitUntil = BURST, 0
+local streamCount = 0
 local pump = CreateFrame("Frame")
 pump:Hide()
 
@@ -398,160 +468,127 @@ local function Queue(text)
 	pump:Show()
 end
 
-local streamCount = 0
-
-local function QueueStream(house, since, days, why)
-	-- A reply not started yet can take this one in too.
-	for i = 2, #streams do
-		local s = streams[i]
-		if s.house == house and not s.begun then
-			if since and (not s.since or since < s.since) then s.since = since end
-			local set = {}
-			for _, d in ipairs(s.days) do set[d] = true end
-			for _, d in ipairs(days) do
-				if not set[d] then s.days[#s.days + 1] = d end
-			end
-			table.sort(s.days)
-			return
-		end
+-- kind "scan": our latest prices; "day": the day's history.
+local function QueueStream(house, kind, day)
+	for _, s in ipairs(streams) do
+		if not s.begun and s.house == house and s.kind == kind and s.day == day then return end
 	end
-	streamCount = (streamCount + 1) % 64
-	local s = {
-		house = house, since = since, days = days, why = why,
-		sid = ENC[streamCount], seq = 0, records = 0, latest = 0, dayPrices = 0,
-	}
-	-- A fresh scan goes next, not behind a long catch-up.
+	local s = { house = house, kind = kind, day = day }
+	-- The latest prices first, then the newest days.
 	local at = #streams + 1
-	if why == "scan" then
-		at = (streams[1] and streams[1].begun) and 2 or 1
-		if at > #streams + 1 then at = #streams + 1 end
+	for i, o in ipairs(streams) do
+		if not o.begun and (kind == "scan" and o.kind == "day" or kind == "day" and o.kind == "day" and o.day < day) then
+			at = i
+			break
+		end
 	end
 	table.insert(streams, at, s)
 	pump:Show()
 end
 
--- Picks the items to send, when the stream reaches the front.
-local function Prepare(s)
-	local realm = ns.Realm(s.house)
-	s.T = realm and Full(realm) or 0
-	s.complete = s.since ~= nil and s.since < s.T
-	s.base = s.T
-	s.ids = {}
-	if not realm then return end
-	for id, rec in pairs(realm.items) do
-		local include = s.since and rec.s and rec.s > s.since and rec.p
-		if not include then
-			for _, day in ipairs(s.days) do
-				if rec.d[day] then include = true break end
-			end
-		end
-		if include then
-			s.ids[#s.ids + 1] = id
-			if rec.s and rec.s > s.base and s.since and rec.s > s.since then s.base = rec.s end
-		end
-	end
-	table.sort(s.ids)
-	s.cursor = 1
-	s.started = GetTime()
+-- An item's day, as a record (without its id-gap).
+local function DayRecord(rec, d)
+	local code = Code(rec.d[d])
+	local listed = ns.Data.Listed(rec, d)
+	local out = ENC[floor(code / 64)] .. ENC[code % 64] .. Num(ns.Data.Scans(rec, d)) .. Num(listed or 0)
+	local pl, ph, ql, qh = ns.Data.Range(rec, d)
+	if not (pl and ph) then return out .. "0" end
+	local base = listed or 0
+	return out .. Num(Zig(Code(pl) - code) + 1) .. Num(Zig(Code(ph) - code))
+		.. Num(ql and Zig(ql - base) + 1 or 0) .. Num(qh and Zig(qh - base) + 1 or 0)
 end
 
--- The most a record may take, after its id-gap (at most 5 characters) and a
--- data message's head (at most 10).
-local RECORD_MAX = MAX_LEN - 15
-
--- An item's record, without its id-gap: in parts that each fit a message
--- (an item with many days of prices is too long for one; the parts after the
--- first go with id-gap 0, the same item again, without the latest prices).
--- Returns the parts, whether the latest prices are in, and how many day prices.
-local function RecordParts(s, rec)
-	local latest = s.since and rec.s and rec.s > s.since and rec.p
-	local prices = {} -- { day's place, text }
-	for j, day in ipairs(s.days) do
-		local p = rec.d[day]
-		if p then
-			local pl, ph, ql, qh = ns.Data.Range(rec, day)
-			prices[#prices + 1] = { j, Price12(p) .. Num(ns.Data.Scans(rec, day)) .. Num(ns.Data.Listed(rec, day) or 0)
-				.. Price12(pl) .. Price12(ph) .. Num(ql or 0) .. Num(qh or 0) }
-		end
-	end
-	if not latest and #prices == 0 then return nil end
-	local k = #s.days + 1
-	local parts, i, first = {}, 1, true
-	repeat
-		local flags = { (first and latest) and true or false }
-		local lat = (first and latest)
-			and (Num(rec.p) .. Num(rec.q or 0) .. Num(s.base - rec.s) .. Num(rec.m or rec.p)) or ""
-		local body, len = {}, math.ceil(k / 6) + #lat
-		while prices[i] and (#body == 0 or len + #prices[i][2] <= RECORD_MAX) do
-			flags[prices[i][1] + 1] = true
-			body[#body + 1] = prices[i][2]
-			len = len + #prices[i][2]
+-- recs: { { id, text }, ... } by id -> the stream's messages, after head.
+local function Pack(s, head, recs)
+	local msgs = head
+	local seq, i = 0, 1
+	while recs[i] do
+		local prefix = "D" .. ENC[VERSION] .. node .. s.sid .. Num(seq)
+		local parts, len, prev = { prefix }, #prefix, 0
+		while recs[i] do
+			local text = Num(recs[i][1] - prev) .. recs[i][2]
+			if len + #text > MAX_LEN and #parts > 1 then break end
+			parts[#parts + 1] = text
+			len = len + #text
+			prev = recs[i][1]
 			i = i + 1
 		end
-		parts[#parts + 1] = Bits(flags, k) .. lat .. table.concat(body)
-		first = false
-	until not prices[i]
-	return parts, latest, #prices
+		msgs[#msgs + 1] = table.concat(parts)
+		seq = seq + 1
+		if seq % 20 == 0 then Pause() end
+	end
+	msgs[#msgs + 1] = "E" .. ENC[VERSION] .. node .. s.sid .. Num(seq)
+	return msgs
 end
 
-local function NextStreamMessage(s)
-	if not s.begun then
-		s.begun = true
-		Prepare(s)
-		if #s.ids == 0 then return nil end -- nothing to send after all
-		return table.concat({ "B", ENC[VERSION], node, TAG, HOUSE_CHAR[s.house], s.sid,
-			Num(s.T), Num(s.base), Num(s.complete and 1 or 0), DaysText(s.days) })
+local function SameSet(a, b)
+	if #a ~= #b then return false end
+	for i = 1, #a do
+		if a[i] ~= b[i] then return false end
 	end
-	local realm = ns.Realm(s.house)
-	if realm then
-		local head = "D" .. ENC[VERSION] .. node .. s.sid .. Num(s.seq)
-		local parts, len, prev = { head }, #head, 0
-		while true do
-			-- The next item's parts, once the last one's are all out.
-			if not s.queue or not s.queue[1] then
-				if s.cursor > #s.ids then break end
-				local id = s.ids[s.cursor]
-				s.cursor = s.cursor + 1
+	return true
+end
+
+-- Works out a stream's messages (in the background), from one moment's
+-- data: if it changes meanwhile (a scan came in), it starts over.
+local function Prepare(s)
+	local realm = Ready(s.house)
+	if not realm then return end
+	for _ = 1, 3 do
+		local ids = {}
+		if s.kind == "scan" then
+			local T = Held(realm)
+			if T == 0 then return end
+			for id, rec in pairs(realm.items) do
+				if rec.s == T and (rec.q or 0) > 0 then ids[#ids + 1] = id end
+			end
+			table.sort(ids)
+			local recs = {}
+			for i, id in ipairs(ids) do
 				local rec = realm.items[id]
-				local list, latest, n
-				if rec then list, latest, n = RecordParts(s, rec) end
-				if list then
-					s.queue, s.queueID = list, id
-					s.records = s.records + 1
-					if latest then s.latest = s.latest + 1 end
-					s.dayPrices = s.dayPrices + n
+				if rec and rec.p then
+					recs[#recs + 1] = { id, Num(rec.p) .. Num((rec.m or rec.p) - rec.p) .. Num(rec.q) }
 				end
+				if i % 200 == 0 then Pause() end
 			end
-			if s.queue and s.queue[1] then
-				local text = Num(s.queueID - prev) .. s.queue[1]
-				if len + #text > MAX_LEN and #parts > 1 then break end
-				table.remove(s.queue, 1)
-				parts[#parts + 1] = text
-				len = len + #text
-				prev = s.queueID
+			if Held(realm) == T then
+				s.T, s.count = T, #recs
+				local head = { "B" .. ENC[VERSION] .. node .. s.sid .. HOUSE_CHAR[s.house] .. "S" .. Num(T) .. Num(#recs) }
+				s.msgs = Pack(s, head, recs)
+				return
+			end
+		else
+			local d = s.day
+			local set = realm.scans[d]
+			if not set or #set == 0 then return end
+			set = { unpack(set) }
+			for id, rec in pairs(realm.items) do
+				if rec.d and rec.d[d] then ids[#ids + 1] = id end
+			end
+			table.sort(ids)
+			local recs = {}
+			for i, id in ipairs(ids) do
+				local rec = realm.items[id]
+				if rec and rec.d[d] then recs[#recs + 1] = { id, DayRecord(rec, d) } end
+				if i % 200 == 0 then Pause() end
+			end
+			if SameSet(set, realm.scans[d] or {}) then
+				s.count = #recs
+				local head = {}
+				local text = "B" .. ENC[VERSION] .. node .. s.sid .. HOUSE_CHAR[s.house] .. "Y" .. Num(d) .. Num(#set)
+				for _, t in ipairs(set) do
+					if #text + 3 > MAX_LEN then
+						head[#head + 1] = text
+						text = "I" .. ENC[VERSION] .. node .. s.sid
+					end
+					text = text .. Three(Wire(t, d))
+				end
+				head[#head + 1] = text
+				s.msgs = Pack(s, head, recs)
+				return
 			end
 		end
-		if #parts > 1 then
-			s.seq = s.seq + 1
-			return table.concat(parts)
-		end
 	end
-	if not s.ended then
-		s.ended = true
-		return "E" .. ENC[VERSION] .. node .. s.sid .. Num(s.seq) .. Num(s.records)
-	end
-	return nil
-end
-
-local function StreamFinished(s)
-	if s.records == 0 then return end
-	local what = {}
-	if s.latest > 0 then what[#what + 1] = s.latest .. " prices" end
-	if s.dayPrices > 0 then
-		what[#what + 1] = ("%d history prices over %d day%s"):format(s.dayPrices, #s.days, #s.days == 1 and "" or "s")
-	end
-	Log(("sent %s (%s auction house) to your guild in %ds."):format(table.concat(what, " and "),
-		ns.HouseName(s.house), floor(GetTime() - (s.started or GetTime()) + 0.5)))
 end
 
 local function Pump()
@@ -565,15 +602,27 @@ local function Pump()
 			if tokens >= BURST then pump:Hide() end
 			return
 		end
-		if not stream.pending then
-			stream.pending = NextStreamMessage(stream)
-			if not stream.pending then
-				table.remove(streams, 1)
-				StreamFinished(stream)
-				return
-			end
+		if not stream.begun then
+			stream.begun, stream.started, stream.next = true, GetTime(), 1
+			streamCount = (streamCount + 1) % 64
+			stream.sid = ENC[streamCount]
+			InBackground(function()
+				Prepare(stream)
+				stream.ready = true
+			end)
+			return
 		end
-		text = stream.pending
+		if not stream.ready then
+			if GetTime() - stream.started > 60 then stream.ready = true end -- (it failed)
+			return
+		end
+		text = stream.msgs and stream.msgs[stream.next]
+		if not text then
+			table.remove(streams, 1)
+			if stream.msgs then Sent(stream) end
+			SentFlush(stream.house, streams)
+			return
+		end
 	end
 	local result = SendNow(text)
 	if result == "retry" then
@@ -584,9 +633,10 @@ local function Pump()
 	if result == "stop" then
 		wipe(control)
 		wipe(streams)
+		wipe(sent)
 		return
 	end
-	if stream then stream.pending = nil else table.remove(control, 1) end
+	if stream then stream.next = stream.next + 1 else table.remove(control, 1) end
 end
 
 pump:SetScript("OnUpdate", function(_, elapsed)
@@ -596,206 +646,299 @@ pump:SetScript("OnUpdate", function(_, elapsed)
 		ns.ReportError(err)
 		wipe(control)
 		wipe(streams)
+		wipe(sent)
 	end
 end)
+
+---------------------------------------------------------------------------
+-- Using what came in
+---------------------------------------------------------------------------
+local function Sane(p) return p and p > 0 and p < 1e11 end
+
+-- A scan: the latest prices (newest per item wins); when it's all there,
+-- also into its day, and if it's newer than anything we have, what wasn't
+-- in it isn't listed any more.
+local function UseScan(st, complete)
+	local realm = Ready(st.house)
+	if not realm then return end
+	local T, now = st.T, ns.Now()
+	if T <= 0 or T > now + 3600 then return end
+	local recs = {}
+	for seq = 0, st.top do
+		local text = st.payloads[seq]
+		if text then
+			local r = NewReader(text)
+			local ok = pcall(function()
+				local prev = 0
+				while not r:Done() do
+					local id = prev + r:Num()
+					prev = id
+					local p = r:Num()
+					local m = p + r:Num()
+					local q = r:Num()
+					if id > 0 and id < 10000000 and Sane(p) and Sane(m) and q > 0 and q < 1e7 then
+						recs[#recs + 1] = { id, p, m, q }
+					end
+				end
+			end)
+			if not ok then complete = false end
+		end
+		if seq % 20 == 0 then Pause() end
+	end
+	local day = floor(T / DAY)
+	local today = Today()
+	local intoDay = complete and day >= today - (ns.db.historyDays or 30) and day <= today
+		and not ns.Data.HasScan(realm, day, T)
+	local newest = complete and T > math.max(Held(realm), realm.lastScan or 0, realm.syncedFull or 0)
+	if intoDay then ns.Data.AddScanTime(realm, day, T) end
+	local seen, updated = {}, 0
+	for i, e in ipairs(recs) do
+		local id, p, m, q = e[1], e[2], e[3], e[4]
+		seen[id] = true
+		local rec = realm.items[id]
+		local new = rec == nil
+		-- (A new item needs the day: without any, Data.Prune drops it.)
+		if new and intoDay then
+			rec = { d = {} }
+			realm.items[id] = rec
+		end
+		if rec and (not rec.s or T > rec.s) then
+			rec.p, rec.m, rec.q, rec.s, rec.l = p, m, q, T, nil
+			updated = updated + 1
+			if not new and ns.Alerts then ns.Alerts.Check(realm, st.house, id, rec) end
+		end
+		if rec and intoDay then ns.Data.AddScan(rec, day, m, q) end
+		if i % 100 == 0 then Pause() end
+	end
+	st.updated = updated
+	if newest then
+		local gone = 0
+		for id, rec in pairs(realm.items) do
+			if not seen[id] and (rec.q or 0) > 0 and (rec.s or 0) < T then
+				rec.q, rec.l = 0, nil
+				gone = gone + 1
+			end
+		end
+		st.gone = gone
+		realm.held = T
+		if T > (realm.syncedFull or 0) then realm.syncedFull = T end
+	end
+	return updated > 0 or intoDay or newest, intoDay and day
+end
+
+-- A day, by its scans against ours (Outcome). Only when it's all there.
+local function UseDay(st)
+	local realm = Ready(st.house)
+	if not realm then return end
+	local d, today = st.day, Today()
+	if d > today + 1 or d < today - (ns.db.historyDays or 30) then return end
+	local theirs = st.ids
+	table.sort(theirs)
+	if not Outcome(theirs, realm.scans[d]) then return end
+	local recs = {}
+	for seq = 0, st.top do
+		local r = NewReader(st.payloads[seq] or "")
+		local ok = pcall(function()
+			local prev = 0
+			while not r:Done() do
+				local id = prev + r:Num()
+				prev = id
+				local code = r:Digit() * 64 + r:Digit()
+				local e = { id, Decode(code), math.max(1, r:Num()), r:Num() }
+				if e[4] == 0 or e[4] >= 1e7 then e[4] = nil end
+				local v = r:Num()
+				if v > 0 then
+					e[5] = Decode(code + Unzig(v - 1))
+					e[6] = Decode(code + Unzig(r:Num()))
+					local base = e[4] or 0
+					local a, b = r:Num(), r:Num()
+					e[7] = a > 0 and base + Unzig(a - 1) or nil
+					e[8] = b > 0 and base + Unzig(b - 1) or nil
+				end
+				if id > 0 and id < 10000000 then recs[#recs + 1] = e end
+			end
+		end)
+		if not ok then return end
+		if seq % 20 == 0 then Pause() end
+	end
+	-- From here on in one go: nothing else changes the day halfway.
+	local mine = realm.scans[d] or {}
+	local outcome = Outcome(theirs, mine)
+	if not outcome then return end
+	local Data = ns.Data
+	if outcome == "replace" then
+		-- Our latest prices' scan, if theirs hasn't got it: added again after.
+		local held = Held(realm)
+		local keep = held > 0 and floor(held / DAY) == d and Data.HasScan(realm, d, held)
+		if keep then
+			for _, t in ipairs(theirs) do
+				if t == held then keep = false end
+			end
+		end
+		for _, rec in pairs(realm.items) do
+			if rec.d and rec.d[d] then Data.ClearDay(rec, d) end
+		end
+		for _, e in ipairs(recs) do
+			local rec = realm.items[e[1]]
+			if not rec then
+				rec = { d = {} }
+				realm.items[e[1]] = rec
+			end
+			Data.SetDay(rec, d, e[2], e[3], e[4])
+			Data.SetRange(rec, d, e[5], e[6], e[7], e[8])
+		end
+		realm.scans[d] = { unpack(theirs) }
+		if keep then
+			for _, rec in pairs(realm.items) do
+				if rec.s == held and (rec.q or 0) > 0 then Data.AddScan(rec, d, rec.m or rec.p, rec.q) end
+			end
+			Data.AddScanTime(realm, d, held)
+		end
+	else -- "add": no scans in common
+		for _, e in ipairs(recs) do
+			local rec = realm.items[e[1]]
+			if not rec then
+				rec = { d = {} }
+				realm.items[e[1]] = rec
+			end
+			local n1 = Data.Scans(rec, d)
+			if n1 == 0 then
+				Data.SetDay(rec, d, e[2], e[3], e[4])
+				Data.SetRange(rec, d, e[5], e[6], e[7], e[8])
+			else
+				local n2, l1 = e[3], Data.Listed(rec, d)
+				local n = n1 + n2
+				local listed = l1 and e[4] and floor((l1 * n1 + e[4] * n2) / n + 0.5) or l1 or e[4]
+				Data.SetDay(rec, d, floor((rec.d[d] * n1 + e[2] * n2) / n + 0.5), n, listed)
+				if e[5] then Data.MergeRange(rec, d, e[5], e[6], e[7], e[8]) end
+			end
+		end
+		for _, t in ipairs(theirs) do Data.AddScanTime(realm, d, t) end
+	end
+	-- Items new to us, with history but no latest price: the newest day
+	-- stands in for it.
+	for _, e in ipairs(recs) do
+		local rec = realm.items[e[1]]
+		if rec and not rec.p then rec.p, rec.q, rec.s = e[2], 0, 0 end
+	end
+	st.used = #recs
+	return true, d
+end
 
 ---------------------------------------------------------------------------
 -- Receiving streams
 ---------------------------------------------------------------------------
 local incoming = {} -- ["node:sid"] = state
+local FollowUp -- (below: Hello, offers and requests)
 
 local lastRetryHello = -math.huge
 local lastHelloSeen = -math.huge -- anyone's, ours included
 
-local function EndIncoming(key, st, reason)
+-- A stream is over: all there (complete), or not (reason).
+local function EndIncoming(key, st, complete, reason)
 	incoming[key] = nil
 	-- Parts went missing: ask again in a little while (not too often). When a
 	-- stream breaks off (its sender reloaded, say), everyone listening misses
 	-- it at once - so each waits a random while, and only asks if nobody else
 	-- has by then (any hello brings everyone's differences round again).
-	if reason and GetTime() - lastRetryHello > 300 then
+	if not complete and GetTime() - lastRetryHello > 300 then
 		local at = GetTime()
 		lastRetryHello = at
 		C_Timer.After(20 + math.random() * 100, function()
 			if lastHelloSeen < at then Sync.Hello() end
 		end)
 	end
-	local realm = ns.Realm(st.house)
-	if realm and (st.added + st.updated + st.filled + st.gone > 0 or st.newerScan) then
-		InBackground(function()
+	st.missed = reason
+	InBackground(function()
+		local changed, day
+		if st.kind == "scan" then
+			changed, day = UseScan(st, complete)
+		elseif complete then
+			changed, day = UseDay(st)
+		end
+		if day then FollowUp(st, day) end
+		if changed then
 			ns.Data.Prune(st.house, Pause)
 			DataChanged()
-		end)
+		end
+		Heard(st)
+	end)
+end
+
+-- Someone else is sending what we were about to: ours isn't needed.
+local function DropDuplicate(st)
+	local realm = ns.Realm(st.house)
+	if not realm then return end
+	for i = #streams, 1, -1 do
+		local s = streams[i]
+		if not s.begun and s.house == st.house and s.kind == st.kind then
+			if st.kind == "scan" and st.T >= Held(realm) then
+				table.remove(streams, i)
+			elseif st.kind == "day" and s.day == st.day and #st.ids == st.n then
+				local mine = realm.scans and realm.scans[s.day] or {}
+				if Common(mine, st.ids) == #mine then table.remove(streams, i) end
+			end
+		end
 	end
-	local what = {}
-	if st.updated > 0 then what[#what + 1] = st.updated .. " newer prices" end
-	if st.added > 0 then what[#what + 1] = st.added .. " new items" end
-	if st.filled > 0 then what[#what + 1] = st.filled .. " history prices" end
-	if st.gone > 0 then what[#what + 1] = st.gone .. " no longer listed" end
-	if #what == 0 then return end -- nothing new: not worth a line
-	Log(("from %s (%s auction house): %s, in %ds%s."):format(st.from, ns.HouseName(st.house),
-		table.concat(what, ", "), floor(GetTime() - st.started + 0.5), reason and (" - " .. reason) or ""))
 end
 
 local function OnBegin(r, from, sender)
-	r:Take(2) -- the old realm tag (see TAG)
+	local sid = r:Take(1)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house then return end
-	local sid = r:Take(1)
-	local T, base, flags = r:Num(), r:Num(), r:Num()
-	local days = r:Days()
-	local key = from .. ":" .. sid
-	if incoming[key] then EndIncoming(key, incoming[key], "cut short") end
-	local set = {}
-	local today = Today()
-	for _, d in ipairs(days) do set[d] = d <= today + 1 end
-	incoming[key] = {
-		house = house, T = T, base = base, complete = flags % 2 == 1, days = days, okDay = set,
-		from = ShortName(sender), expected = 0, inOrder = true, messages = 0, seen = {},
-		started = GetTime(), last = GetTime(),
-		added = 0, updated = 0, filled = 0, gone = 0,
+	local kind = r:Take(1)
+	local st = {
+		house = house, node = from, from = ShortName(sender), started = GetTime(), last = GetTime(),
+		payloads = {}, got = 0, top = -1,
 	}
+	if kind == "S" then
+		st.kind, st.T, st.count = "scan", r:Num(), r:Num()
+	elseif kind == "Y" then
+		st.kind, st.day, st.n, st.ids = "day", r:Num(), r:Num(), {}
+		if st.n > 5000 then return end
+		while not r:Done() and #st.ids < st.n do st.ids[#st.ids + 1] = Unwire(r:Three(), st.day) end
+	else
+		return
+	end
+	local key = from .. ":" .. sid
+	if incoming[key] then EndIncoming(key, incoming[key], false, "cut short") end
+	incoming[key] = st
+	Heard(st, true)
+	DropDuplicate(st)
 end
 
--- Theirs replaces ours: more scans; or as many and a higher price; or the
--- same and more listed.
-local function Better(price, scans, listed, ourPrice, ourScans, ourListed)
-	if scans ~= ourScans then return scans > ourScans end
-	local q = Quantize(ourPrice)
-	if price ~= q then return price > q end
-	return (listed or 0) > (ourListed or 0)
-end
-
--- dayPrices = { [day] = { price, scans, listed } }
-local function Merge(st, realm, id, p, q, s, m, dayPrices)
-	local today = Today()
-	local rec = realm.items[id]
-	local new = rec == nil
-	if new then rec = { d = {} } end
-	local oldest = today - (ns.db.historyDays or 30)
-	if p then
-		st.seen[id] = true
-		if not rec.s or s > rec.s then
-			rec.p, rec.m, rec.q, rec.s, rec.l = p, m, q, s, nil
-			if not new then st.updated = st.updated + 1 end
-			-- A scan you didn't have: it counts toward its day, like yours.
-			local day = floor(s / 86400)
-			if day >= oldest and day <= today then ns.Data.AddScan(rec, day, m, q) end
-			if not new and ns.Alerts then ns.Alerts.Check(realm, st.house, id, rec) end
-		end
-	end
-	for day, theirs in pairs(dayPrices) do
-		if day >= oldest and st.okDay[day] then
-			local ours = ns.Data.Scans(rec, day)
-			if ours == 0 or Better(theirs[1], theirs[2], theirs[3], rec.d[day], ours, ns.Data.Listed(rec, day)) then
-				ns.Data.SetDay(rec, day, theirs[1], theirs[2], theirs[3])
-				st.filled = st.filled + 1
-			end
-			-- Their range widens ours.
-			if theirs[4] and theirs[5] then
-				local before = rec.dr and rec.dr[day]
-				ns.Data.MergeRange(rec, day, theirs[4], theirs[5], theirs[6], theirs[7])
-				if ours ~= 0 and rec.dr and rec.dr[day] ~= before then st.filled = st.filled + 1 end
-			end
-		end
-	end
-	if new then
-		if not rec.p then
-			-- History without a latest price: the newest day stands in for it.
-			local newest
-			for day in pairs(rec.d) do
-				if not newest or day > newest then newest = day end
-			end
-			if not newest then return end
-			rec.p, rec.q, rec.s = rec.d[newest], 0, 0
-		end
-		if not next(rec.d) then rec.d[floor(rec.s / 86400)] = rec.p end
-		realm.items[id] = rec
-		st.added = st.added + 1
-	end
+local function OnScans(r, from)
+	local st = incoming[from .. ":" .. r:Take(1)]
+	if not (st and st.ids) then return end
+	while not r:Done() and #st.ids < st.n do st.ids[#st.ids + 1] = Unwire(r:Three(), st.day) end
+	st.last = GetTime()
+	if #st.ids == st.n then DropDuplicate(st) end
 end
 
 local function OnData(r, from)
-	local sid = r:Take(1)
-	local key = from .. ":" .. sid
-	local st = incoming[key]
+	local st = incoming[from .. ":" .. r:Take(1)]
 	if not st then return end -- we missed the start
 	local seq = r:Num()
-	if seq ~= st.expected then st.inOrder = false end
-	st.expected = seq + 1
-	st.messages = st.messages + 1
+	if seq > 20000 then return end
+	if not st.payloads[seq] then st.got = st.got + 1 end
+	st.payloads[seq] = r:Rest()
+	if seq > st.top then st.top = seq end
 	st.last = GetTime()
-	local realm = ns.Realm(st.house)
-	if not realm then return end
-	local now = ns.Now()
-	local prev = 0
-	local ok, err = pcall(function()
-		while not r:Done() do
-			local id = prev + r:Num()
-			prev = id
-			local flags = r:Bits(#st.days + 1)
-			local p, q, s, m
-			if flags[1] then
-				p, q = r:Num(), r:Num()
-				s = st.base - r:Num()
-				m = r:Num()
-			end
-			local dayPrices = {}
-			for j, day in ipairs(st.days) do
-				if flags[j + 1] then
-					local price = r:Price12()
-					local scans = math.max(1, r:Num())
-					local listed = r:Num()
-					local pl, ph = r:Price12OrNil(), r:Price12OrNil()
-					local ql, qh = r:Num(), r:Num()
-					dayPrices[day] = { price, scans, listed > 0 and listed < 1e7 and listed or nil,
-						pl, ph, ql > 0 and ql < 1e7 and ql or nil, qh > 0 and qh < 1e7 and qh or nil }
-				end
-			end
-			-- Sanity: skip anything that can't be a real price.
-			local sane = id > 0 and id < 10000000
-				and (not p or (p > 0 and p < 1e11 and q < 1e7 and s <= now + 86400 and s > now - 200 * 86400
-					and m >= p and m < 1e11))
-			if sane then Merge(st, realm, id, p, q, s, m, dayPrices) end
-		end
-	end)
-	if not ok then
-		st.inOrder = false
-		ns.Debug("sync: bad message from " .. st.from .. ": " .. tostring(err))
-	end
 end
 
 local function OnEnd(r, from)
-	local sid = r:Take(1)
-	local key = from .. ":" .. sid
+	local key = from .. ":" .. r:Take(1)
 	local st = incoming[key]
 	if not st then return end
 	local messages = r:Num()
-	r:Num() -- records
-	local whole = st.inOrder and messages == st.messages
-	if whole and st.complete then
-		-- A complete scan: what wasn't in it isn't listed any more.
-		local realm = ns.Realm(st.house)
-		if realm then
-			for id, rec in pairs(realm.items) do
-				if not st.seen[id] and rec.s and rec.s < st.T and (rec.q or 0) > 0 then
-					rec.q, rec.l = 0, nil
-					st.gone = st.gone + 1
-				end
-			end
-			if st.T > (realm.syncedFull or 0) then
-				realm.syncedFull = st.T
-				st.newerScan = true -- the "last scan" shown changes, even if no price did
-			end
-		end
-	end
-	EndIncoming(key, st, not whole and ("missed %d of %d messages"):format(messages - st.messages, messages) or nil)
+	local complete = st.got == messages and st.top == messages - 1 and (not st.ids or #st.ids == st.n)
+	EndIncoming(key, st, complete, not complete and ("missed %d of %d messages"):format(messages - st.got, messages) or nil)
 end
 
 C_Timer.NewTicker(30, function()
 	local now = GetTime()
 	for key, st in pairs(incoming) do
-		if now - st.last > STALE then EndIncoming(key, st, "it stopped") end
+		if now - st.last > STALE then EndIncoming(key, st, false, "it stopped") end
 	end
 end)
 
@@ -805,51 +948,116 @@ end)
 -- After a hello, offers are collected for OFFER_WAIT seconds and answered
 -- together; ones that come later (someone was in a boss fight) are still
 -- answered one by one until LATE_OFFERS.
-local waiting = nil -- [house] = { [node] = summary }, while a hello collects offers
+local waiting = nil -- [house] = { [node] = offer }, while a hello collects offers
 local helloAt = nil
+local helloSets = {} -- [house] = { [day] = scans }: ours when we said hello
+local answered = {} -- [house] = { at, list = { [node] = offer } }: the offers Decide went by
+local asked = {} -- [node .. house] = { scan = true, [day] = true }: what we asked them for
 
+-- What we asked for after a hello came and changed our day: a member who
+-- answered may now be missing some of it (we had some of their scans and
+-- some of our own, and now have both) - send it. Just our latest scan
+-- missing: that, it's less to send.
+function FollowUp(st, d)
+	local house = st.house
+	local want = asked[st.node .. house]
+	local key = st.kind == "scan" and "scan" or st.day
+	if not (want and want[key]) then return end
+	want[key] = nil
+	local a = answered[house]
+	if not a or GetTime() - a.at > 3600 then return end
+	local realm = ns.Realm(house)
+	local mine = realm and realm.scans and realm.scans[d]
+	if not mine then return end
+	for _, o in pairs(a.list) do
+		local theirs = o.sets[d] or (helloSets[house] and helloSets[house][d]) or {}
+		if Outcome(mine, theirs) then
+			local held, missing = Held(realm), 0
+			local has = {}
+			for _, t in ipairs(theirs) do has[t] = true end
+			local onlyHeld = true
+			for _, t in ipairs(mine) do
+				if not has[t] then
+					missing = missing + 1
+					if t ~= held then onlyHeld = false end
+				end
+			end
+			if onlyHeld and missing == 1 then QueueStream(house, "scan") else QueueStream(house, "day", d) end
+			for _, other in pairs(a.list) do other.sets[d] = { unpack(mine) } end
+			return
+		end
+	end
+end
+
+-- offers: { [house] = { [node] = { held, sets = { [day] = scans } } } }
+-- (sets: only the days that differ from ours, as they were when we said hello)
 local function Decide(offers)
 	for house, list in pairs(offers) do
-		local mine = Summary(house)
-		if mine and next(list) then
-			-- Pull: the newest scan from whoever has it, and each day that
-			-- differs from one member who has it (whoever scanned last, so
-			-- it's mostly one stream). Push: each day that differs, ours.
-			local want = {}
-			local bestFull, bestNode = mine.full, nil
-			for n, o in pairs(list) do
-				if o.full > bestFull then bestFull, bestNode = o.full, n end
+		local realm = Ready(house)
+		if realm and next(list) then
+			local a = answered[house]
+			if not a or GetTime() - a.at > LATE_OFFERS then
+				a = { list = {} }
+				answered[house] = a
 			end
-			if bestNode then want[bestNode] = { since = mine.full, days = {} } end
-			local pushDays, minFull = {}, mine.full
-			for d = mine.today - mine.k + 1, mine.today do
-				local have = mine.hashes[d] or 0
-				local from, push = nil, false
+			a.at = GetTime()
+			for n, o in pairs(list) do a.list[n] = o end
+			local held, today = Held(realm), Today()
+			local oldest = today - WindowDays() + 1
+			local want, load = {}, {}
+			-- Latest prices: from whoever has the newest; ours to anyone older.
+			local best, bestNode, push = held, nil, false
+			for n, o in pairs(list) do
+				if o.held > best then best, bestNode = o.held, n end
+				if o.held < held then push = true end
+			end
+			if bestNode then
+				want[bestNode] = { scan = true, days = {} }
+				load[bestNode] = 1
+			end
+			if push then QueueStream(house, "scan") end
+			-- Each day: from a member who has what we're missing (the most, and
+			-- spread over members who have the same, so they send at once);
+			-- ours if a member is missing what we have.
+			local days = {}
+			for _, o in pairs(list) do
+				for d in pairs(o.sets) do days[d] = true end
+			end
+			local order = {}
+			for d in pairs(days) do
+				if d >= oldest and d <= today then order[#order + 1] = d end
+			end
+			table.sort(order, function(a, b) return a > b end)
+			for _, d in ipairs(order) do
+				local mine = realm.scans[d] or {}
+				local from, fromSet, pushDay = nil, nil, false
 				for n, o in pairs(list) do
-					if d > o.today - o.k and d <= o.today then
-						local h = o.hashes[d] or 0
-						if h ~= have then
-							if have ~= 0 then push = true end
-							if h ~= 0 and (not from or o.full > list[from].full) then from = n end
+					local theirs = o.sets[d]
+					if theirs then
+						if Outcome(theirs, mine) then
+							if not fromSet or Outranks(theirs, fromSet)
+								or (SameSet(theirs, fromSet) and (load[n] or 0) < (load[from] or 0)) then
+								from, fromSet = n, theirs
+							end
 						end
+						if Outcome(mine, theirs) then pushDay = true end
 					end
 				end
 				if from then
 					want[from] = want[from] or { days = {} }
 					table.insert(want[from].days, d)
+					load[from] = (load[from] or 0) + 1
 				end
-				if push then pushDays[#pushDays + 1] = d end
+				if pushDay then QueueStream(house, "day", d) end
 			end
 			for n, req in pairs(want) do
-				Queue(table.concat({ "G", ENC[VERSION], node, TAG, HOUSE_CHAR[house], n,
-					Num(req.since and req.since + 1 or 0), DaysText(req.days) }))
+				table.sort(req.days)
+				local w = { scan = req.scan }
+				for _, d in ipairs(req.days) do w[d] = true end
+				asked[n .. house] = w
+				Queue(table.concat({ "G", ENC[VERSION], node, HOUSE_CHAR[house], n, req.scan and "1" or "0",
+					DaysText(req.days) }))
 			end
-			-- Push: what they're missing that we have.
-			for _, o in pairs(list) do
-				if o.full < minFull then minFull = o.full end
-			end
-			local since = minFull < mine.full and minFull or nil
-			if since or #pushDays > 0 then QueueStream(house, since, pushDays, "hello") end
 		end
 	end
 end
@@ -863,7 +1071,10 @@ function Sync.Hello()
 		for _, house in ipairs(HOUSES) do
 			local sum = Summary(house)
 			if sum then
-				Queue(SummaryText("H", house, sum))
+				local sets = {}
+				for d, set in pairs(ns.Realm(house).scans) do sets[d] = { unpack(set) } end
+				helloSets[house], answered[house] = sets, nil
+				Queue(SummaryText(house, sum))
 				offers[house] = {}
 			end
 		end
@@ -875,47 +1086,92 @@ function Sync.Hello()
 	return true
 end
 
+-- Our offer to a hello: which scans we have on each day that differs.
+local function SendOffer(house, target, theirs)
+	local realm = Ready(house)
+	local mine = Summary(house)
+	if not (realm and mine and Differs(mine, theirs)) then return end
+	local entries = {}
+	for _, d in ipairs(SharedDays(mine, theirs)) do
+		if mine.hashes[d] ~= theirs.hashes[d] then
+			local set = realm.scans[d] or {}
+			local i = 1
+			repeat
+				local n = math.min(#set - i + 1, 70)
+				local ids = {}
+				for j = i, i + n - 1 do ids[#ids + 1] = Three(Wire(set[j], d)) end
+				entries[#entries + 1] = Num(mine.today - d) .. Num(n) .. table.concat(ids)
+				i = i + n
+			until i > #set
+		end
+	end
+	local head = "O" .. ENC[VERSION] .. node .. HOUSE_CHAR[house] .. target
+	local tail = Num(mine.held) .. Num(mine.today)
+	local messages, cur, len = {}, {}, #head + 1 + #tail
+	for _, e in ipairs(entries) do
+		if len + #e > MAX_LEN and #cur > 0 then
+			messages[#messages + 1] = cur
+			cur, len = {}, #head + 1 + #tail
+		end
+		cur[#cur + 1] = e
+		len = len + #e
+	end
+	messages[#messages + 1] = cur
+	for i, list in ipairs(messages) do
+		Queue(head .. (i < #messages and "1" or "0") .. tail .. table.concat(list))
+	end
+end
+
 local function OnHello(r, from)
-	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house then return end
 	local theirs = ReadSummary(r)
 	lastHelloSeen = GetTime()
-	InBackground(function()
-		local mine = Summary(house)
-		if not (mine and Differs(mine, theirs)) then return end
-		-- Answer after a moment, so a whole guild doesn't answer at once.
-		C_Timer.After(0.3 + math.random() * 2.5, function()
-			InBackground(function()
-				local now = Summary(house)
-				if now then Queue(SummaryText("O", house, now, from)) end
-			end)
-		end)
+	-- Answer after a moment, so a whole guild doesn't answer at once.
+	C_Timer.After(0.3 + math.random() * 2.5, function()
+		InBackground(function() SendOffer(house, from, theirs) end)
 	end)
 end
 
+local offerParts = {} -- [node .. house] = an offer still coming in
+
 local function OnOffer(r, from)
-	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house or r:Take(3) ~= node then return end
-	local sum = ReadSummary(r)
+	local more = r:Take(1) == "1"
+	local held, today = r:Num(), r:Num()
+	local key = from .. house
+	local o = offerParts[key]
+	if not o or GetTime() - o.at > 30 then
+		o = { held = held, sets = {}, at = GetTime() }
+		offerParts[key] = o
+	end
+	while not r:Done() do
+		local d = today - r:Num()
+		local n = r:Num()
+		local set = o.sets[d] or {}
+		o.sets[d] = set
+		for _ = 1, n do set[#set + 1] = Unwire(r:Three(), d) end
+	end
+	if more then return end
+	offerParts[key] = nil
+	for _, set in pairs(o.sets) do table.sort(set) end
 	if waiting and waiting[house] then
-		waiting[house][from] = sum
+		waiting[house][from] = o
 	elseif helloAt and GetTime() - helloAt < LATE_OFFERS then
-		InBackground(function() Decide({ [house] = { [from] = sum } }) end)
+		InBackground(function() Decide({ [house] = { [from] = o } }) end)
 	end
 end
 
 local function OnGo(r, from)
-	r:Take(2) -- the old realm tag (see TAG)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house or r:Take(3) ~= node then return end
-	local since = r:Num()
+	if r:Take(1) == "1" then QueueStream(house, "scan") end
 	local days = r:Days()
-	QueueStream(house, since > 0 and since - 1 or nil, days, "request")
+	for i = #days, 1, -1 do QueueStream(house, "day", days[i]) end
 end
 
-local HANDLERS = { H = OnHello, O = OnOffer, G = OnGo, B = OnBegin, D = OnData, E = OnEnd }
+local HANDLERS = { H = OnHello, O = OnOffer, G = OnGo, B = OnBegin, I = OnScans, D = OnData, E = OnEnd }
 
 -- Someone on another version: say so once per member, so it's clear why
 -- prices aren't coming from (or going to) them.
@@ -952,8 +1208,8 @@ end
 function Sync.ScanDone(house)
 	if not (IsInGuild and IsInGuild()) then return end
 	local realm = ns.Realm(house)
-	if not realm or (realm.lastScan or 0) == 0 then return end
-	QueueStream(house, realm.lastScan - 1, { Today() }, "scan")
+	if not realm or Held(realm) == 0 then return end
+	QueueStream(house, "scan")
 end
 
 function Sync.Status()
@@ -989,7 +1245,12 @@ end
 
 ns.On("CHAT_MSG_ADDON", OnMessage)
 ns.On("PLAYER_LOGIN", function()
-	if ns.db then ns.db.syncTag = nil end -- (the guild's tag, kept before TAG)
+	if ns.db then ns.db.syncTag = nil end -- (kept by versions before 6)
+	-- Days kept before realm.scans: worked out now, a little at a time, not
+	-- all at once when the first scan comes in.
+	InBackground(function()
+		for _, house in ipairs(HOUSES) do Ready(house) end
+	end)
 	HelloSoon(HELLO_DELAY)
 end)
 -- Joined a guild (or the guild info came late).

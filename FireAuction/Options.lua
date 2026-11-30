@@ -28,7 +28,7 @@ StaticPopupDialogs.FIREAUCTION_FORGET = {
 			if realm then
 				wipe(realm.items)
 				realm.lastScan = 0
-				realm.syncedFull = nil
+				realm.syncedFull, realm.held, realm.scans = nil, nil, nil
 			end
 		end
 		ns.Window.Refresh()

@@ -21,6 +21,14 @@
 --   (td, n = the latest scan's day and its scans: how dn used to be kept)
 --   l  = the latest scan's listings: "n,buyout,stack,bid;..." where n is how
 --        many identical auctions there were (bid only for bid-only ones)
+-- Per auction house (the realm table):
+--   scans = { [day] = { scan time, ... } } (sorted) - which scans the day's
+--        averages hold, yours and your guild's. A negative number stands for
+--        the scans of a day kept before this was (Data.InitScans). Sync.lua
+--        compares them to tell exactly what a guild member is missing.
+--   held  = the full scan whose prices p/m/q/s hold (the newest you have
+--        all of: yours, or one synced whole) - what sync passes on as the
+--        latest prices
 local _, ns = ...
 
 local Data = {}
@@ -84,6 +92,7 @@ function Data.CommitScan(prices, complete, house)
 	local realm = ns.Realm(house)
 	if not realm then return end
 	local now, today = ns.Now(), Data.Today()
+	Data.InitScans(realm)
 	for id, p in pairs(prices) do
 		local rec = realm.items[id]
 		if not rec then
@@ -105,7 +114,9 @@ function Data.CommitScan(prices, complete, house)
 		for id, rec in pairs(realm.items) do
 			if not prices[id] then rec.q, rec.l = 0, nil end
 		end
+		realm.held = now
 	end
+	Data.AddScanTime(realm, today, now)
 	realm.lastScan = now
 	Data.Prune(house)
 	if ns.Alerts then ns.SafeCall(ns.Alerts.CheckAll, house) end
@@ -185,6 +196,98 @@ function Data.Listed(rec, day)
 	return rec.dq and rec.dq[day]
 end
 
+-- Sets the day's range outright (nil low/high: none).
+function Data.SetRange(rec, day, pl, ph, ql, qh)
+	if not (pl and ph) then
+		if rec.dr then
+			rec.dr[day] = nil
+			if not next(rec.dr) then rec.dr = nil end
+		end
+		return
+	end
+	rec.dr = rec.dr or {}
+	rec.dr[day] = ("%.0f,%.0f,%s,%s"):format(pl, ph, ql and ("%.0f"):format(ql) or "", qh and ("%.0f"):format(qh) or "")
+end
+
+-- Forgets the item's prices for the day (not Volume's ds: that's yours alone).
+function Data.ClearDay(rec, day)
+	rec.d[day] = nil
+	for _, k in ipairs({ "dn", "dq", "dr" }) do
+		local t = rec[k]
+		if t then
+			t[day] = nil
+			if not next(t) then rec[k] = nil end
+		end
+	end
+end
+
+---------------------------------------------------------------------------
+-- Which scans each day's averages hold (realm.scans, see the top)
+---------------------------------------------------------------------------
+-- Prices kept before realm.scans: which scans each day holds isn't known.
+-- It stands as one made-up scan, a negative number worked out from the
+-- day's prices - so copies whose days were the same (synced before) have the
+-- same one, and ones that differ, different ones: Sync.lua then adds those
+-- days together, once. pause: as Data.Prune's.
+local LOG_STEP = math.log(2 ^ 32) / 4095
+local function Quantize(p) -- (as Sync.lua sends prices, so a price and its synced copy match)
+	local code = (p and p > 1) and math.floor(math.log(p) / LOG_STEP + 0.5) or 0
+	if code > 4095 then code = 4095 end
+	return math.floor(math.exp(code * LOG_STEP) + 0.5)
+end
+local OLD_DAYS = 175743 -- how many different made-up scans there can be
+
+function Data.InitScans(realm, pause)
+	if not realm or realm.scans then return end
+	local ids, n = {}, 0
+	for id in pairs(realm.items) do
+		n = n + 1
+		ids[n] = id
+	end
+	local sums = {}
+	for i = 1, n do
+		local id = ids[i]
+		local rec = realm.items[id]
+		if rec and rec.d then
+			for day, price in pairs(rec.d) do
+				local v = (id * 7919 + Quantize(price) * 104729 + Data.Scans(rec, day) * 1299709
+					+ (Data.Listed(rec, day) or 0) * 15485863) % 1000003
+				sums[day] = ((sums[day] or 0) + (v * v + id) % OLD_DAYS) % OLD_DAYS
+			end
+		end
+		if pause and i % 100 == 0 then pause() end
+	end
+	if realm.scans then return end -- (done meanwhile)
+	realm.scans = {}
+	for day, sum in pairs(sums) do realm.scans[day] = { -(sum + 1) } end
+end
+
+function Data.HasScan(realm, day, t)
+	local set = realm.scans and realm.scans[day]
+	if not set then return false end
+	for _, v in ipairs(set) do
+		if v == t then return true end
+	end
+	return false
+end
+
+function Data.AddScanTime(realm, day, t)
+	Data.InitScans(realm)
+	local set = realm.scans[day]
+	if not set then
+		realm.scans[day] = { t }
+		return
+	end
+	for i, v in ipairs(set) do
+		if v == t then return end
+		if v > t then
+			table.insert(set, i, t)
+			return
+		end
+	end
+	set[#set + 1] = t
+end
+
 local function PruneItem(realm, id, rec, oldest)
 	local any = false
 	for day in pairs(rec.d) do
@@ -211,6 +314,9 @@ function Data.Prune(house, pause)
 	local realm = ns.Realm(house)
 	if not realm then return end
 	local oldest = Data.Today() - ns.db.historyDays
+	for day in pairs(realm.scans or {}) do
+		if day < oldest then realm.scans[day] = nil end
+	end
 	if not pause then
 		for id, rec in pairs(realm.items) do PruneItem(realm, id, rec, oldest) end
 		return
