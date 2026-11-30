@@ -604,7 +604,18 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("GROUP_ROSTER_UPDATE")
 events:RegisterEvent("CHAT_MSG_ADDON")
+-- The game blocking something of ours: say what, so it can be fixed.
+events:RegisterEvent("ADDON_ACTION_BLOCKED")
+events:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 events:SetScript("OnEvent", function(_, event, ...)
+	if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+		local addon, func = ...
+		if addon == "FireWaypoints" then
+			ns.Print(("the game blocked %s%s."):format(tostring(func),
+				InCombatLockdown and InCombatLockdown() and " (in combat)" or ""))
+		end
+		return
+	end
 	if event == "ADDON_LOADED" then
 		if ... ~= "FireWaypoints" then return end
 		FireWaypointsDB = type(FireWaypointsDB) == "table" and FireWaypointsDB or {}

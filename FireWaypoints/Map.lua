@@ -241,7 +241,8 @@ local function PlacePasted(box)
 	end
 end
 
-StaticPopupDialogs = StaticPopupDialogs or {}
+-- (Only a key of our own: assigning StaticPopupDialogs itself, even to itself,
+-- taints every Blizzard dialog and the Escape key with it.)
 StaticPopupDialogs.FIREWAYPOINTS_CLEAR_MAP = {
 	text = "%s",
 	button1 = YES or "Yes",
