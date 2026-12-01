@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: FireLoot
+## Notes: Counts what you loot while it's on and what it's worth at current auction prices, with gold per hour. /floot
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## Author: Firebelley
+## Version: 0.1.0
+## OptionalDeps: FireAuction
+## SavedVariables: FireLootDB
+## SavedVariablesPerCharacter: FireLootCharDB
+
+Core.lua
+Window.lua
