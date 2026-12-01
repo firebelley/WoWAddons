@@ -94,11 +94,9 @@ local function Refresh(window)
 	AddTotals(sections)
 	local main = sections[1]
 	window:SetStatus(("%d/%d free"):format(main.numFree, main.numSlots))
-	if ns.Categories.Enabled("bags") then
-		sections = ns.Categories.Apply(window, sections, "bags", ns.Categories.LiveItem)
-	end
-	window:LayoutSections(sections, function(bag, slot)
-		return IB.AcquireLive(window, bag, slot)
+	sections = ns.Categories.View(window, sections, "bags", ns.Categories.LiveItem)
+	window:LayoutSections(sections, function(bag, slot, section)
+		return IB.AcquireLive(window, bag, slot, section.tag)
 	end)
 	window:SetTitleInfo(ns.API.FormatMoney(GetMoney()))
 end
@@ -111,6 +109,7 @@ local window = ns.CreateWindow({
 	anchor = "BOTTOMRIGHT",
 	defaultPosition = { x = -60, y = 110 },
 	columnsKey = "columns",
+	rowsKey = "bagRows",
 	openSound = SOUNDKIT and SOUNDKIT.IG_BACKPACK_OPEN or 862,
 	closeSound = SOUNDKIT and SOUNDKIT.IG_BACKPACK_CLOSE or 863,
 	refresh = Refresh,

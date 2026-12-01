@@ -144,16 +144,16 @@ local function Build(parent)
 			Cat.Changed()
 		end
 	end
-	local bagsBox = Checkbox("Group your bags into categories",
-		"Items are shown under a title for their category. Empty slots are in General.", 16, -46,
+	local bagsBox = Checkbox("Categories list in your bags",
+		"A list on the left of the bag window: click a category to see only its items.", 16, -46,
 		function() return ns.db.categoriesBags end, SetMode("categoriesBags"))
-	local bankBox = Checkbox("Group your bank into categories",
-		"The same, in the bank window (its tabs are shown as one).", 16, -72,
+	local bankBox = Checkbox("Categories list in your bank",
+		"The same, in the bank window.", 16, -72,
 		function() return ns.db.categoriesBank end, SetMode("categoriesBank"))
 
 	local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	hint:SetPoint("TOPLEFT", 20, -104)
-	hint:SetText("Drag an item onto a category's title in your bags to put it there.")
+	hint:SetText("Drag an item onto a category in the list to put it there.")
 
 	-------------------------------------------------------------------------
 	-- Left: the list
@@ -329,7 +329,7 @@ local function Build(parent)
 	alwaysBox:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Always show", 1, 1, 1)
-		GameTooltip:AddLine("Shown even when empty, so you can drag items into it.", nil, nil, nil, true)
+		GameTooltip:AddLine("Listed even when empty, so you can drag items onto it.", nil, nil, nil, true)
 		GameTooltip:Show()
 	end)
 	alwaysBox:SetScript("OnLeave", GameTooltip_Hide)
@@ -478,7 +478,7 @@ local function Build(parent)
 		else
 			heading:SetText(Cat.Name(selected))
 			about:SetText(selected == GENERAL
-				and "Everything that isn't in another category, and your empty slots."
+				and "Everything that isn't in another category. Drag an item onto All Items to put it back here."
 				or "Grey items, and items you mark as junk (Alt-right-click). Sold at vendors with your junk.")
 		end
 

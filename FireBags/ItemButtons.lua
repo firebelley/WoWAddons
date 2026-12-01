@@ -631,17 +631,20 @@ local function GetHolder(window, bag)
 	window.fbHolders = window.fbHolders or {}
 	local holder = window.fbHolders[bag]
 	if not holder then
-		holder = CreateFrame("Frame", nil, window)
+		-- (In the window's scroll area, Window.lua.)
+		local parent = window.fbContent or window
+		holder = CreateFrame("Frame", nil, parent)
 		holder:SetID(bag)
-		holder:SetAllPoints(window)
+		holder:SetAllPoints(parent)
 		window.fbHolders[bag] = holder
 	end
 	return holder
 end
 
-function IB.AcquireLive(window, bag, slot)
+-- tag: a second button for the same slot (the pinned row, Categories.lua).
+function IB.AcquireLive(window, bag, slot, tag)
 	window.fbLive = window.fbLive or {}
-	local key = bag .. ":" .. slot
+	local key = (tag or "") .. bag .. ":" .. slot
 	local b = window.fbLive[key]
 	if b then return b end
 
@@ -651,7 +654,7 @@ function IB.AcquireLive(window, bag, slot)
 		table.insert(templates, 1, "BankItemButtonGenericTemplate")
 	end
 
-	local name = ("%sItem%d_%d"):format(window:GetName(), bag + 100, slot)
+	local name = ("%sItem%s%d_%d"):format(window:GetName(), tag or "", bag + 100, slot)
 	b = CreateItemButton(name, GetHolder(window, bag), templates)
 	b:SetID(slot)
 	-- Don't call b:SetBagID(): from addon code it stores a tainted bag number,
@@ -752,16 +755,16 @@ local function CachedOnClick(self, button)
 	end
 end
 
-function IB.AcquireCached(window, bag, slot)
+function IB.AcquireCached(window, bag, slot, tag)
 	window.fbCached = window.fbCached or {}
-	local key = bag .. ":" .. slot
+	local key = (tag or "") .. bag .. ":" .. slot
 	local b = window.fbCached[key]
 	if b then return b end
 
 	-- Same button type as live slots (so they look identical), with every
 	-- script that would touch the real bag replaced or removed.
-	local name = ("%sCached%d_%d"):format(window:GetName(), bag + 100, slot)
-	b = CreateItemButton(name, window, { "ContainerFrameItemButtonTemplate", "ItemButtonTemplate" })
+	local name = ("%sCached%s%d_%d"):format(window:GetName(), tag or "", bag + 100, slot)
+	b = CreateItemButton(name, window.fbContent or window, { "ContainerFrameItemButtonTemplate", "ItemButtonTemplate" })
 	b:UnregisterAllEvents()
 	for _, script in ipairs({ "OnEvent", "OnShow", "OnHide", "OnUpdate", "OnDragStart", "OnReceiveDrag", "PreClick", "PostClick" }) do
 		if b:HasScript(script) then b:SetScript(script, nil) end

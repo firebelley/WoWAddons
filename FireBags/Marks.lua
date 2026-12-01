@@ -10,6 +10,10 @@
 -- Junk marks on gear (weapons, armor) work the same way: that one piece, not
 -- the next copy you pick up. On anything else they're by item ID, so every
 -- copy of it is sold.
+--
+-- Pins (Categories.lua: dropped on "Pinned" in the sidebar) work like junk
+-- marks: gear by the piece, the rest by item ID. Pinned items show in a row
+-- at the top of the bag window, as well as in their slot.
 local _, ns = ...
 local API = ns.API
 
@@ -21,6 +25,9 @@ local sell = {}  -- [itemID] = true
 local sellGear = {} -- [item GUID] = { bag, slot }, like locks
 local at = {}    -- [bag] = { [slot] = true }: locks by slot (rebuilt from locks)
 local gearAt = {} -- the same for sellGear
+local pinned = {} -- [itemID] = true
+local pinnedGear = {} -- [item GUID] = { bag, slot }
+local pinAt = {} -- by slot, for pinnedGear
 
 local function ByPlace(into, from)
 	wipe(into)
@@ -33,6 +40,7 @@ end
 local function Rebuild()
 	ByPlace(at, locks)
 	ByPlace(gearAt, sellGear)
+	ByPlace(pinAt, pinnedGear)
 end
 
 -- Weapons and armor.
@@ -49,7 +57,10 @@ ns.On("PLAYER_LOGIN", function()
 	char.lockedItems = char.lockedItems or {}
 	char.sell = char.sell or {}
 	char.sellGear = char.sellGear or {}
+	char.pinned = char.pinned or {}
+	char.pinnedGear = char.pinnedGear or {}
 	locks, sell, sellGear = char.lockedItems, char.sell, char.sellGear
+	pinned, pinnedGear = char.pinned, char.pinnedGear
 	Rebuild()
 end)
 
@@ -58,19 +69,32 @@ function Marks.IsLocked(bag, slot)
 	return t ~= nil and t[slot] == true
 end
 
--- Marked as junk. Give the slot for gear (marked one by one); cached = a
--- bank snapshot's slot (by where it was last seen).
+-- A mark by item ID, or (gear) by the piece in that slot. cached = a bank
+-- snapshot's slot (by where the piece was last seen).
 local GUIDAt
-function Marks.IsForSale(itemID, bag, slot, cached)
+local function Marked(byID, byGUID, byPlace, itemID, bag, slot, cached)
 	if itemID == nil then return false end
-	if sell[itemID] then return true end
-	if not bag or next(sellGear) == nil or not IsGear(itemID) then return false end
+	if byID[itemID] then return true end
+	if not bag or next(byGUID) == nil or not IsGear(itemID) then return false end
 	local guid
 	if not cached then guid = GUIDAt(bag, slot) end
-	if guid then return sellGear[guid] ~= nil end
+	if guid then return byGUID[guid] ~= nil end
 	if guid == false then return false end -- (empty)
-	local t = gearAt[bag] -- (can't be told: where it was last seen)
+	local t = byPlace[bag] -- (can't be told: where it was last seen)
 	return t ~= nil and t[slot] == true
+end
+
+-- Marked as junk. Give the slot for gear (marked one by one).
+function Marks.IsForSale(itemID, bag, slot, cached)
+	return Marked(sell, sellGear, gearAt, itemID, bag, slot, cached)
+end
+
+function Marks.IsPinned(itemID, bag, slot, cached)
+	return Marked(pinned, pinnedGear, pinAt, itemID, bag, slot, cached)
+end
+
+function Marks.AnyPinned()
+	return next(pinned) ~= nil or next(pinnedGear) ~= nil
 end
 
 ---------------------------------------------------------------------------
@@ -104,7 +128,7 @@ local function Changed()
 	Rebuild()
 	FireBags.UpdateButtons()
 	if ns.UpdateJunkTab then ns.UpdateJunkTab() end
-	-- (Grouped into categories, a junk mark moves the item to Junk.)
+	-- (The categories list counts junk and pinned items.)
 	for _, w in ipairs(ns.windows or {}) do
 		if w.catWhere and ns.Categories.Enabled(w.catWhere) then w:RequestRefresh() end
 	end
@@ -150,8 +174,29 @@ function Marks.ToggleSell(itemID, link, bag, slot)
 	Changed()
 end
 
+-- Pin (on) or unpin an item; bag, slot: where it is (needed for gear).
+function Marks.SetPinned(itemID, bag, slot, on)
+	if not itemID then return end
+	local guid = bag and IsGear(itemID) and GUIDAt(bag, slot)
+	if on then
+		if IsGear(itemID) then
+			if not guid then
+				Refuse("Pin gear in your bags, or at the bank.")
+				return
+			end
+			pinnedGear[guid] = { bag, slot }
+		else
+			pinned[itemID] = true
+		end
+	else
+		pinned[itemID] = nil
+		if guid then pinnedGear[guid] = nil end
+	end
+	Changed()
+end
+
 ---------------------------------------------------------------------------
--- Following locked items (and gear marked as junk) as they move
+-- Following locked items (and gear marked as junk or pinned) as they move
 ---------------------------------------------------------------------------
 local function Readable(bag)
 	if ns.IsInventoryBag(bag) then return true end
@@ -187,7 +232,8 @@ local function Follow()
 	if not ready then return end
 	local a = FollowAll(locks)
 	local b = FollowAll(sellGear)
-	if a or b then Changed() end
+	local c = FollowAll(pinnedGear)
+	if a or b or c then Changed() end
 end
 
 -- Gear marked as junk by item ID (before it was by piece): the pieces you

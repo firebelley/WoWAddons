@@ -11,6 +11,7 @@ local FOOTER_HEIGHT = 20
 local TAB_SIZE = 32
 local TAB_GAP = 12
 local MIN_WIDTH = 250
+local SCROLLBAR = 24 -- room kept on the right for the scrollbar
 
 ns.SLOT_SIZE = SLOT
 ns.windows = {}
@@ -282,44 +283,38 @@ end
 ---------------------------------------------------------------------------
 -- Layout
 --
--- sections: from ns.GroupSections (or grouped into categories, Categories.lua:
--- then a section lists its slots, { {bag, slot}, ... }, instead of whole
--- bags). acquire(bag, slot, section) returns the button for that slot; each
--- button has an fbUpdate method.
+-- sections: from ns.GroupSections, or made by Categories.lua - then a
+-- section may list its slots, { {bag, slot}, ... }, instead of whole bags,
+-- and have a `tag` (a second set of buttons for the same slots: the pinned
+-- row), an `addButton` (placed after its slots) or `alwaysShow` (shown even
+-- with no slots). acquire(bag, slot, section) returns the button for that
+-- slot; each button has an fbUpdate method. The categories sidebar, if any,
+-- sits on the left: sidebarWidth, sidebarHeight.
+--
+-- The window's size doesn't change with what's in it: as wide as its slots
+-- per row (option), as tall as its rows option. The slots are in a scroll
+-- area (self.fbContent; buttons go in it), with a scrollbar when they don't fit.
 ---------------------------------------------------------------------------
--- A category's title takes items dropped on it (Categories.lua).
-function Window:CategoryHeader(i)
-	local h = self.headers[i]
-	if not h then
-		h = CreateFrame("Button", nil, self)
-		h:SetHeight(SECTION_TITLE)
-		ns.Categories.SetupHeader(h)
-		-- (An empty category that's always shown: a row to drop items in.)
-		h.hint = h:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-		h.hint:SetPoint("BOTTOM", 0, SLOT / 2 - 6)
-		h.hint:SetText("Drag an item here")
-		self.headers[i] = h
-	end
-	return h
-end
-
 function Window:LayoutSections(sections, acquire)
 	local m = self.metrics
 	local cols = ns.db[self.opts.columnsKey]
 	local SPACING = ns.db.slotSpacing or SPACING
+	local left = m.left + (self.sidebarWidth or 0) -- where the slots start
+	local content = self.fbContent
 
 	-- Buttons that stay put aren't hidden and re-shown (that's slow for a
 	-- whole bag's worth); only the ones no longer used are hidden at the end.
 	local previous = self.shownButtons
 	self.shownButtons = {}
 	for _, label in ipairs(self.labels) do label:Hide() end
-	for _, h in ipairs(self.headers) do h:Hide() end
+	if self.emptyText then self.emptyText:Hide() end
 
 	local gridWidth = cols * SLOT + (cols - 1) * SPACING
-	local width = math.max(MIN_WIDTH, m.left + m.right + gridWidth)
-	local y = -m.top
+	local width = math.max(MIN_WIDTH, left + gridWidth + SCROLLBAR + m.right)
+	local y = 0 -- (in the scroll area, from its top)
 	local labelIndex = 0
 	local anySlots = false
+	local extras = {} -- addButtons shown
 
 	for i, section in ipairs(sections) do
 		if section.numSlots > 0 or section.alwaysShow then
@@ -328,12 +323,12 @@ function Window:LayoutSections(sections, acquire)
 				labelIndex = labelIndex + 1
 				local label = self.labels[labelIndex]
 				if not label then
-					label = self:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+					label = content:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 					label:SetJustifyH("LEFT")
 					self.labels[labelIndex] = label
 				end
 				label:ClearAllPoints()
-				label:SetPoint("TOPLEFT", self, "TOPLEFT", m.left + 2, y - 2)
+				label:SetPoint("TOPLEFT", content, "TOPLEFT", 2, y - 2)
 				local text = section.title
 				if section.extra then text = text .. "  |cffffffff" .. section.extra .. "|r" end
 				if section.countOnly then
@@ -343,17 +338,6 @@ function Window:LayoutSections(sections, acquire)
 						text, section.numSlots - section.numFree, section.numSlots))
 				end
 				label:Show()
-				if section.catId then
-					local h = self:CategoryHeader(labelIndex)
-					h:ClearAllPoints()
-					h:SetPoint("TOPLEFT", self, "TOPLEFT", m.left, y)
-					h:SetWidth(gridWidth)
-					h.catId = section.catId
-					local empty = section.numSlots == 0
-					h:SetHeight(SECTION_TITLE + (empty and SLOT or 0))
-					h.hint:SetShown(empty)
-					h:Show()
-				end
 				y = y - SECTION_TITLE
 			end
 
@@ -361,18 +345,21 @@ function Window:LayoutSections(sections, acquire)
 				or (section.plain and SECTION_TINT.main)
 				or SECTION_TINT.default
 			local index = 0
-			local function Place(bag, slot)
-				local b = acquire(bag, slot, section)
+			local function Spot(b)
 				local col = index % cols
 				local row = math.floor(index / cols)
-				-- (Placed and tinted only when that changed: this runs on
-				-- every change to the bags.)
-				local x, by = m.left + col * (SLOT + SPACING), y - row * (SLOT + SPACING)
+				-- (Placed only when that changed: this runs on every change to the bags.)
+				local x, by = col * (SLOT + SPACING), y - row * (SLOT + SPACING)
 				if b.fbX ~= x or b.fbY ~= by then
 					b:ClearAllPoints()
-					b:SetPoint("TOPLEFT", self, "TOPLEFT", x, by)
+					b:SetPoint("TOPLEFT", content, "TOPLEFT", x, by)
 					b.fbX, b.fbY = x, by
 				end
+				index = index + 1
+			end
+			local function Place(bag, slot)
+				local b = acquire(bag, slot, section)
+				Spot(b)
 				if b.fbTint ~= tint then
 					b:fbSetTint(tint[1], tint[2], tint[3])
 					b.fbTint = tint
@@ -380,7 +367,6 @@ function Window:LayoutSections(sections, acquire)
 				if not b:IsShown() then b:Show() end
 				b:fbUpdate()
 				self.shownButtons[b] = true
-				index = index + 1
 			end
 			if section.slots then
 				for _, s in ipairs(section.slots) do Place(s[1], s[2]) end
@@ -389,9 +375,22 @@ function Window:LayoutSections(sections, acquire)
 					for slot = 1, entry.numSlots do Place(entry.bag, slot) end
 				end
 			end
+			if section.addButton then
+				Spot(section.addButton)
+				section.addButton:Show()
+				extras[section.addButton] = true
+			end
 
 			if index == 0 then
-				y = y - SLOT -- (the drop row of an empty category)
+				-- (Nothing in it: a line saying so, a slot high.)
+				if not self.emptyText then
+					self.emptyText = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+				end
+				self.emptyText:ClearAllPoints()
+				self.emptyText:SetPoint("LEFT", content, "TOPLEFT", 4, y - SLOT / 2)
+				self.emptyText:SetText("Nothing here. Drag items onto it in the list.")
+				self.emptyText:Show()
+				y = y - SLOT
 			else
 				local rows = math.ceil(index / cols)
 				y = y - rows * (SLOT + SPACING) + SPACING
@@ -403,19 +402,42 @@ function Window:LayoutSections(sections, acquire)
 	for b in pairs(previous) do
 		if not self.shownButtons[b] then b:Hide() end
 	end
+	for b in pairs(self.shownExtras or {}) do
+		if not extras[b] then b:Hide() end
+	end
+	self.shownExtras = extras
 
 	if not anySlots and self.messageText:IsShown() then
 		self.messageText:SetWidth(width - m.left - m.right)
-		y = y - self.messageText:GetStringHeight() - 4
 	end
 
-	local height = -y + m.bottom + (self.footerText and FOOTER_HEIGHT or 0)
+	-- The scroll area: its rows option tall (room for a few titles too), or
+	-- the sidebar's height if that's more.
+	local rows = ns.db[self.opts.rowsKey] or 8
+	local view = rows * (SLOT + SPACING) - SPACING + 2 * SECTION_TITLE
+	view = math.max(view, self.sidebarHeight or 0)
+	local contentHeight = math.max(1, -y)
+	content:SetSize(gridWidth, contentHeight)
+	local scroll = self.fbScroll
+	scroll:ClearAllPoints()
+	scroll:SetPoint("TOPLEFT", self, "TOPLEFT", left, -m.top)
+	scroll:SetSize(gridWidth, view)
+	local needed = contentHeight > view + 1
+	if scroll.ScrollBar then scroll.ScrollBar:SetShown(needed) end
+	if not needed then scroll:SetVerticalScroll(0) end
+
+	local height = m.top + view + m.bottom + (self.footerText and FOOTER_HEIGHT or 0)
 	local bar = self.bottomBar
 	if bar and bar:IsShown() then
 		height = height + bar:GetHeight() + SECTION_GAP
 		width = math.max(width, m.left + m.right + bar:GetWidth())
 	end
 	self:SetSize(width, height)
+end
+
+-- Back to the top of the slots (a new list in them).
+function Window:ScrollToTop()
+	if self.fbScroll then self.fbScroll:SetVerticalScroll(0) end
 end
 
 -- Lay the window out again (and time it, while /fbags profile runs).
@@ -454,8 +476,11 @@ function Window:UpdateSlot(bag, slot)
 		self:RequestRefresh()
 		return
 	end
-	local b = self.fbLive[bag .. ":" .. slot]
-	if b and self.shownButtons[b] then b:fbUpdate() end
+	local key = bag .. ":" .. slot
+	for _, k in ipairs({ key, "pin" .. key }) do -- (and its copy in the pinned row)
+		local b = self.fbLive[k]
+		if b and self.shownButtons[b] then b:fbUpdate() end
+	end
 end
 
 -- Coalesce bursts of events into one layout pass. While a sort runs, the bags
@@ -492,7 +517,6 @@ function ns.CreateWindow(opts)
 	f.metrics = metrics
 	f.tabs = {}
 	f.labels = {}
-	f.headers = {}
 	f.shownButtons = {}
 	f.dirty = true
 
@@ -537,6 +561,16 @@ function ns.CreateWindow(opts)
 	f.statusText:SetPoint("TOPLEFT", metrics.statusX, metrics.statusY)
 	f.statusText:SetJustifyH("LEFT")
 
+	-- The scroll area for the slots (LayoutSections).
+	local scroll = CreateFrame("ScrollFrame", opts.name .. "Scroll", f, "UIPanelScrollFrameTemplate")
+	scroll:SetSize(1, 1)
+	scroll.scrollBarHideable = true -- (no bar while everything fits)
+	if scroll.ScrollBar then scroll.ScrollBar.scrollStep = 2 * (SLOT + SPACING) end
+	local content = CreateFrame("Frame", nil, scroll)
+	content:SetSize(1, 1)
+	scroll:SetScrollChild(content)
+	f.fbScroll, f.fbContent = scroll, content
+
 	f.messageText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	f.messageText:SetPoint("TOPLEFT", metrics.left + 2, -metrics.top)
 	f.messageText:SetJustifyH("LEFT")
@@ -557,13 +591,13 @@ function ns.CreateWindow(opts)
 	end)
 
 	f:HookScript("OnShow", function(self)
+		self:ScrollToTop()
 		self.dirty = false
 		ns.SafeCall(self.Refresh, self)
 		if opts.openSound then PlaySound(opts.openSound) end
 	end)
-	f:HookScript("OnHide", function(self)
+	f:HookScript("OnHide", function()
 		if opts.closeSound then PlaySound(opts.closeSound) end
-		self.fbCatAssigned = nil -- (categories: grouped afresh next time)
 	end)
 
 	-- Escape closes the window.

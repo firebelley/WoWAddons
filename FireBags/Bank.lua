@@ -109,34 +109,31 @@ local function Refresh(window)
 			total = total + section.numSlots
 		end
 		window:SetStatus(("%d/%d free"):format(free, total))
-		if ns.Categories.Enabled("bank") then
-			sections = ns.Categories.Apply(window, sections, "bank", ns.Categories.LiveItem)
-		end
-		window:LayoutSections(sections, function(bag, slot)
-			return IB.AcquireLive(window, bag, slot)
+		sections = ns.Categories.View(window, sections, "bank", ns.Categories.LiveItem)
+		window:LayoutSections(sections, function(bag, slot, section)
+			return IB.AcquireLive(window, bag, slot, section.tag)
 		end)
 	else
 		local snapshot = GetSnapshot()
 		if not snapshot then
 			window:SetStatus("")
 			window:SetMessage("Visit a banker once to browse your bank from anywhere.")
+			ns.Categories.HideSidebar(window)
 			window:LayoutSections({}, nil)
 		else
 			local itemsByBag = {}
 			for _, bag in ipairs(snapshot.bags) do itemsByBag[bag.bag] = bag.items end
 			window:SetMessage(nil)
 			local sections = ns.GetSnapshotSections(snapshot)
-			if ns.Categories.Enabled("bank") then
-				sections = ns.Categories.Apply(window, sections, "bank", function(bag, slot)
-					local item = itemsByBag[bag] and itemsByBag[bag][slot]
-					if not item then return nil end
-					local id = tonumber(item.l and item.l:match("item:(%d+)"))
-					if not id then return false end
-					return id, item.q == 0 or ns.Marks.IsForSale(id, bag, slot, true)
-				end)
-			end
-			window:LayoutSections(sections, function(bag, slot)
-				local b = IB.AcquireCached(window, bag, slot)
+			sections = ns.Categories.View(window, sections, "bank", function(bag, slot)
+				local item = itemsByBag[bag] and itemsByBag[bag][slot]
+				if not item then return nil end
+				local id = tonumber(item.l and item.l:match("item:(%d+)"))
+				if not id then return false end
+				return id, item.q == 0 or ns.Marks.IsForSale(id, bag, slot, true), item.i, false
+			end, true)
+			window:LayoutSections(sections, function(bag, slot, section)
+				local b = IB.AcquireCached(window, bag, slot, section.tag)
 				b.fbItem = itemsByBag[bag] and itemsByBag[bag][slot]
 				return b
 			end)
@@ -154,6 +151,7 @@ local window = ns.CreateWindow({
 	anchor = "TOPLEFT",
 	defaultPosition = { x = 20, y = -104 },
 	columnsKey = "bankColumns",
+	rowsKey = "bankRows",
 	openSound = SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPEN or 850,
 	closeSound = SOUNDKIT and SOUNDKIT.IG_MAINMENU_CLOSE or 851,
 	refresh = Refresh,
@@ -182,7 +180,6 @@ if ns.bankModel == "tabs" then
 	separateTab = window:AddTab({
 		title = "Separate Tabs",
 		text = function()
-			if ns.Categories.Enabled("bank") then return "Off while your bank is grouped into categories." end
 			return ns.db.bankTabsSeparate and "Each bank tab has its own section. Click to show them as one."
 				or "Your bank tabs are shown as one. Click to give each tab its own section."
 		end,

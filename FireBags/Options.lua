@@ -186,7 +186,7 @@ local function Build()
 	Button("Open bank", "Browse your bank from anywhere (what it held the last time you visited a banker).",
 		function() ns.ToggleBank() end)
 	if ns.BuildCategoryOptions then
-		Button("Categories", "Group items in your bags and bank under titles: reagents, gear, your own...",
+		Button("Categories", "A list of categories in your bags and bank: reagents, gear, your own...",
 			function()
 				local sub = ns.categoryOptions
 				local id = sub and (sub.GetID and sub:GetID() or sub.ID)
@@ -200,6 +200,9 @@ local function Build()
 	Slider("bankColumns", "Bank slots", "How many slots fit in one row of the bank window.", 6, 24, 1, Slots, RefreshWindows)
 	Slider("slotSpacing", "Slot spacing", "The gap between slots, in both windows.", 0, 12, 1,
 		function(v) return ("%d px"):format(v) end, RefreshWindows)
+	local function Rows(v) return ("%d rows"):format(v) end
+	Slider("bagRows", "Bag height", "How many rows of slots the bag window shows. More scroll.", 4, 20, 1, Rows, RefreshWindows)
+	Slider("bankRows", "Bank height", "How many rows of slots the bank window shows. More scroll.", 4, 20, 1, Rows, RefreshWindows)
 	EndSliders()
 	Checkbox("locked", "Lock window positions", "Stop the windows from being dragged by accident.")
 	Choice("background", "Background:", "What's behind the slots.", {
