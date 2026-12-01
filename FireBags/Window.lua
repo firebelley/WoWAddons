@@ -294,6 +294,10 @@ function Window:CategoryHeader(i)
 		h = CreateFrame("Button", nil, self)
 		h:SetHeight(SECTION_TITLE)
 		ns.Categories.SetupHeader(h)
+		-- (An empty category that's always shown: a row to drop items in.)
+		h.hint = h:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		h.hint:SetPoint("BOTTOM", 0, SLOT / 2 - 6)
+		h.hint:SetText("Drag an item here")
 		self.headers[i] = h
 	end
 	return h
@@ -318,7 +322,7 @@ function Window:LayoutSections(sections, acquire)
 	local anySlots = false
 
 	for i, section in ipairs(sections) do
-		if section.numSlots > 0 then
+		if section.numSlots > 0 or section.alwaysShow then
 			anySlots = true
 			if section.title then
 				labelIndex = labelIndex + 1
@@ -345,6 +349,9 @@ function Window:LayoutSections(sections, acquire)
 					h:SetPoint("TOPLEFT", self, "TOPLEFT", m.left, y)
 					h:SetWidth(gridWidth)
 					h.catId = section.catId
+					local empty = section.numSlots == 0
+					h:SetHeight(SECTION_TITLE + (empty and SLOT or 0))
+					h.hint:SetShown(empty)
 					h:Show()
 				end
 				y = y - SECTION_TITLE
@@ -383,8 +390,12 @@ function Window:LayoutSections(sections, acquire)
 				end
 			end
 
-			local rows = math.ceil(index / cols)
-			y = y - rows * (SLOT + SPACING) + SPACING
+			if index == 0 then
+				y = y - SLOT -- (the drop row of an empty category)
+			else
+				local rows = math.ceil(index / cols)
+				y = y - rows * (SLOT + SPACING) + SPACING
+			end
 			if i < #sections then y = y - SECTION_GAP end
 		end
 	end

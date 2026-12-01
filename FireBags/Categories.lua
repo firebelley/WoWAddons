@@ -170,6 +170,8 @@ local function Group(sections, where, itemAt, previous, hold)
 
 	local result = { byId[GENERAL] }
 	for _, c in ipairs(ns.db.categories) do
+		-- (Always shown: even when empty, to drag items in.)
+		if not byId[c.id] and c.always and c[where] then Section(c.id).alwaysShow = true end
 		if byId[c.id] then table.insert(result, byId[c.id]) end
 	end
 	if byId[JUNK] then table.insert(result, byId[JUNK]) end
