@@ -73,6 +73,9 @@ local function SetStar(texture, on)
 	end
 end
 
+-- Rows at their alert price: green at or below it (cheap), orange at or above.
+local ALERT_COLORS = { below = { 0.25, 1, 0.25 }, above = { 1, 0.55, 0.1 } }
+
 local function QualityColor(id)
 	local q = C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
 	local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
@@ -97,7 +100,8 @@ local function BuildResults()
 			pcall(C_Item.RequestLoadItemDataByID, id)
 		end
 		if query == "" or (name and name:lower():find(query, 1, true)) then
-			local entry = { id = id, rec = rec, name = name or ("item " .. id), fav = IsFavorite(id) }
+			local entry = { id = id, rec = rec, name = name or ("item " .. id), fav = IsFavorite(id),
+				alert = ns.Alerts.Hit(realm, id) }
 			if sort == "rising" or sort == "falling" then entry.pct = ns.Data.Trend(rec) end
 			if flips then
 				local f = flips[id]
@@ -107,16 +111,18 @@ local function BuildResults()
 				local ok, v = ns.SafeCall(valueOf, id, View())
 				entry.score = ok and type(v) == "number" and v or nil
 			end
-			-- Rising/falling/flip/alerts and added sorts only list items with one - except favorites, which always show.
+			-- Rising/falling/flip/alerts and added sorts only list items with one - except
+			-- items at their alert price and favorites, which always show.
 			if sort == "alerts" then
 				if realm.alerts and realm.alerts[id] or entry.fav then results[#results + 1] = entry end
 			elseif (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
-				or entry.pct or entry.score or entry.fav then
+				or entry.pct or entry.score or entry.fav or entry.alert then
 				results[#results + 1] = entry
 			end
 		end
 	end
 	table.sort(results, function(a, b)
+		if (a.alert ~= nil) ~= (b.alert ~= nil) then return a.alert ~= nil end
 		if a.fav ~= b.fav then return a.fav end
 		if valueOf then
 			if a.score ~= b.score then
@@ -153,7 +159,18 @@ local function UpdateRows()
 			row.name:SetText(entry.name)
 			row.name:SetTextColor(QualityColor(entry.id))
 			row.star:SetShown(entry.fav)
-			if entry.score then
+			local color = entry.alert and ALERT_COLORS[entry.alert]
+			if color then
+				row.alertBg:SetColorTexture(color[1], color[2], color[3], 0.14)
+				row.alertBar:SetColorTexture(color[1], color[2], color[3], 0.9)
+			end
+			row.alertBg:SetShown(color ~= nil)
+			row.alertBar:SetShown(color ~= nil)
+			if color then
+				-- At its alert price: the price is what matters, whatever the sort.
+				row.value:SetText(("|cff%02x%02x%02x%s|r"):format(color[1] * 255, color[2] * 255, color[3] * 255,
+					ns.Money(ns.Data.Market(entry.rec))))
+			elseif entry.score then
 				row.value:SetText(ns.Money(entry.score))
 			elseif entry.pct then
 				row.value:SetText(ns.Percent(entry.pct))
@@ -888,6 +905,15 @@ local function Build()
 		row.selected = row:CreateTexture(nil, "BACKGROUND")
 		row.selected:SetAllPoints()
 		row.selected:SetColorTexture(1, 0.82, 0, 0.18)
+		-- At its alert price: a tint and a bar down the left edge.
+		row.alertBg = row:CreateTexture(nil, "BACKGROUND", nil, -1)
+		row.alertBg:SetAllPoints()
+		row.alertBg:Hide()
+		row.alertBar = row:CreateTexture(nil, "ARTWORK")
+		row.alertBar:SetWidth(2)
+		row.alertBar:SetPoint("TOPLEFT")
+		row.alertBar:SetPoint("BOTTOMLEFT")
+		row.alertBar:Hide()
 		row.icon = row:CreateTexture(nil, "ARTWORK")
 		row.icon:SetSize(ROW_H - 4, ROW_H - 4)
 		row.icon:SetPoint("LEFT", 4, 0)
@@ -918,6 +944,14 @@ local function Build()
 			if not self.entry then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			GameTooltip:SetItemByID(self.entry.id)
+			if self.entry.alert then
+				local a = ns.Alerts.Get(self.entry.id, View())
+				local limit = self.entry.alert == "below" and a and a.below or a and a.above
+				local color = ALERT_COLORS[self.entry.alert]
+				GameTooltip:AddLine(("%s your alert: %s"):format(
+					self.entry.alert == "below" and "At or below" or "At or above", ns.Money(limit)),
+					color[1], color[2], color[3])
+			end
 			GameTooltip:AddLine(IsFavorite(self.entry.id) and "Right-click to unfavorite" or "Right-click to favorite (pin to the top)",
 				0.6, 0.6, 0.6)
 			GameTooltip:Show()
@@ -1168,9 +1202,20 @@ function Window.HouseChanged()
 	Window.Refresh()
 end
 
-function Window.Toggle()
+-- toAlerts: opening, show the prices at their alert price (the minimap button's
+-- count) - the other auction house's, if only it has any.
+function Window.Toggle(toAlerts)
 	if not frame then Build() end
-	frame:SetShown(not frame:IsShown())
+	if frame:IsShown() or not toAlerts then
+		frame:SetShown(not frame:IsShown())
+		return
+	end
+	local other = View() == "neutral" and "faction" or "neutral"
+	if ns.Alerts.Count(View()) == 0 and ns.Alerts.Count(other) > 0 then view = other end
+	offset = 0
+	frame:Show()
+	Window.SetTab(1)
+	Window.Refresh()
 end
 
 function Window.Show(itemID)

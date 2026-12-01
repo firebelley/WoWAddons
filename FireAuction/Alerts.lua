@@ -3,7 +3,8 @@
 -- guild - and the market price is at or below / at or above what you set,
 -- you're told: big text, a sound, a line in chat, and the game's taskbar icon
 -- flashes. Once per crossing: it tells you again only after the price has
--- been back on the other side.
+-- been back on the other side. While an item's past its alert price, it's
+-- pinned to the top of the price window and counted on the minimap button.
 --
 -- Kept: realm.alerts = { [itemID] = { below = copper, above = copper,
 --   inBelow = true, inAbove = true } } (in* = told already, for this crossing)
@@ -70,17 +71,52 @@ end
 ---------------------------------------------------------------------------
 -- Checking
 ---------------------------------------------------------------------------
+-- Is the item's latest market price past its alert? low, high, price.
+local function Past(a, rec)
+	local price = rec and ns.Data.Market(rec)
+	if not (a and price and (rec.q or 0) > 0) then return false, false end
+	return (a.below and price <= a.below) or false, (a.above and price >= a.above) or false, price
+end
+
+-- "below" / "above" when the item's at its alert price now, else nil.
+function Alerts.Hit(realm, id)
+	local a = realm and realm.alerts and realm.alerts[id]
+	if not a then return nil end
+	local low, high = Past(a, realm.items[id])
+	return low and "below" or high and "above" or nil
+end
+
+-- How many items are at their alert price, in an auction house ("faction" / "neutral").
+function Alerts.Count(house)
+	local realm = ns.Realm(house)
+	local n = 0
+	for id in pairs(realm and realm.alerts or {}) do
+		if Alerts.Hit(realm, id) then n = n + 1 end
+	end
+	return n
+end
+
+-- Something may have crossed: the minimap button's count, a moment later (once
+-- for a whole scan or sync).
+local changePending = false
+local function Changed()
+	if changePending then return end
+	changePending = true
+	C_Timer.After(0.5, function()
+		changePending = false
+		if ns.MinimapButton then ns.SafeCall(ns.MinimapButton.UpdateBadge) end
+	end)
+end
+
 -- The item's price just changed (realm: ns.Realm(house)).
 function Alerts.Check(realm, house, id, rec)
 	local a = realm and realm.alerts and realm.alerts[id]
 	if not (a and rec) then return end
-	local price = ns.Data.Market(rec)
-	local listed = price and (rec.q or 0) > 0
-	local low = listed and a.below and price <= a.below
-	local high = listed and a.above and price >= a.above
+	local low, high, price = Past(a, rec)
 	if low and not a.inBelow then Fire(id, rec, house, true, price, a.below) end
 	if high and not a.inAbove then Fire(id, rec, house, false, price, a.above) end
 	a.inBelow, a.inAbove = low or nil, high or nil
+	Changed()
 end
 
 -- After a scan: every item with an alert.
@@ -101,6 +137,7 @@ function Alerts.Set(id, house, below, above)
 	if not (below or above) then
 		realm.alerts[id] = nil
 		if not next(realm.alerts) then realm.alerts = nil end
+		Changed()
 		return
 	end
 	realm.alerts[id] = { below = below, above = above }

@@ -6,6 +6,8 @@ local MB = {}
 ns.MinimapButton = MB
 
 local ICON = "Interface\\Icons\\INV_Misc_Coin_01"
+local BADGE_ATLAS = "communities-icon-notification"
+local HOUSES = { "faction", "neutral" }
 local button
 
 local function Place()
@@ -48,11 +50,29 @@ local function Create()
 	border:SetSize(53, 53)
 	border:SetPoint("TOPLEFT")
 
+	-- A red dot with how many items are at their alert price (Alerts.lua).
+	local badge = CreateFrame("Frame", nil, button)
+	badge:SetSize(16, 16)
+	badge:SetPoint("CENTER", button, "TOPRIGHT", -5, -5)
+	badge:SetFrameLevel(button:GetFrameLevel() + 2)
+	local dot = badge:CreateTexture(nil, "ARTWORK")
+	dot:SetAllPoints()
+	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(BADGE_ATLAS) then
+		dot:SetAtlas(BADGE_ATLAS)
+	else
+		dot:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+		dot:SetVertexColor(0.85, 0.1, 0.1)
+	end
+	badge.count = badge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	badge.count:SetPoint("CENTER", 0, 0)
+	badge:Hide()
+	button.badge = badge
+
 	button:SetScript("OnClick", function(_, mouse)
 		if mouse == "RightButton" then
 			ns.Options.Open()
 		else
-			ns.Window.Toggle()
+			ns.Window.Toggle(button.badge:IsShown())
 		end
 	end)
 	ns.ClickSound(button)
@@ -69,6 +89,13 @@ local function Create()
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("FireAuction", 1, 1, 1)
 		GameTooltip:AddLine(ns.LastScanText(ns.Realm()) or "Not scanned yet - open the auction house.", 0.7, 0.7, 0.7)
+		for _, house in ipairs(HOUSES) do
+			local n = ns.Alerts.Count(house)
+			if n > 0 then
+				GameTooltip:AddLine(("%s: %d %s at your alert price"):format(ns.HouseName(house), n,
+					n == 1 and "item" or "items"), 1, 0.82, 0)
+			end
+		end
 		if ns.Sales then
 			local _, sold, unknown = ns.SafeCall(ns.Sales.AddLines, GameTooltip, 10)
 			local _, listed = ns.SafeCall(ns.Sales.AddListings, GameTooltip, 10)
@@ -101,10 +128,20 @@ local function Create()
 	Place()
 end
 
+-- The badge: items at their alert price, in both auction houses.
+function MB.UpdateBadge()
+	if not button then return end
+	local total = 0
+	for _, house in ipairs(HOUSES) do total = total + ns.Alerts.Count(house) end
+	button.badge.count:SetText(total > 9 and "9+" or tostring(total))
+	button.badge:SetShown(total > 0)
+end
+
 function MB.Update()
 	if ns.db.minimapButton then
 		if not button then Create() end
 		button:Show()
+		ns.SafeCall(MB.UpdateBadge)
 	elseif button then
 		button:Hide()
 	end
