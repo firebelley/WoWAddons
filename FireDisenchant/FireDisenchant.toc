@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: FireDisenchant
-## Notes: What gear disenchants for at auction prices: a line in item tooltips, and a Disenchant sort in FireAuction's price window for gear listed under it. Learns from your own disenchants. /fde shows what yours gave.
+## Notes: What gear disenchants for at auction prices: a line in item tooltips, a Disenchant sort in FireAuction's price window for gear listed under it, and /fde: what the gear you bought cost against what its materials are worth.
 ## IconTexture: Interface\Icons\INV_Enchant_Disenchant
 ## Author: Firebelley
 ## Version: 0.1.0
@@ -10,3 +10,5 @@
 Table.lua
 Core.lua
 Learn.lua
+Ledger.lua
+Window.lua

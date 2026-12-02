@@ -2,7 +2,7 @@
 -- characters), so the values follow what this game really gives.
 --   FireDisenchantDB.seen[kind][itemLevel] = { n = disenchants, [itemID] = total }
 --   FireDisenchantDB.log = { "time itemID itemLevel requiredLevel kind id:count,...", ... }
--- /fde: yours next to the table's, per band.
+-- /fde table: yours next to the table's, per band. (/fde: the profit window, Window.lua.)
 local ADDON, ns = ...
 
 local LOG_MAX = 2000
@@ -18,6 +18,7 @@ ns.On("ADDON_LOADED", function(name)
 	db = FireDisenchantDB
 	db.seen = db.seen or {}
 	db.log = db.log or {}
+	ns.db = db
 	ns.version = ns.version + 1
 end)
 
@@ -54,6 +55,7 @@ local function Record(pending, out)
 		pending.requiredLevel, pending.kind, table.concat(parts, ",")))
 	while #db.log > LOG_MAX do table.remove(db.log, 1) end
 	ns.version = ns.version + 1
+	ns.Ledger.Disenchanted(pending.itemID, out)
 end
 
 ---------------------------------------------------------------------------
@@ -185,4 +187,6 @@ local function Report()
 end
 
 SLASH_FIREDISENCHANT1 = "/fde"
-SlashCmdList.FIREDISENCHANT = Report
+SlashCmdList.FIREDISENCHANT = function(msg)
+	if strtrim(msg or ""):lower() == "table" then Report() else ns.Window.Toggle() end
+end
