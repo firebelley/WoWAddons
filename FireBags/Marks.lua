@@ -13,7 +13,9 @@
 --
 -- Pins (Categories.lua: dropped on "Pinned" in the sidebar) work like junk
 -- marks: gear by the piece, the rest by item ID. Pinned items show in a row
--- at the top of the bag window, as well as in their slot.
+-- at the top of the bag window, as well as in their slot. So does the
+-- category a piece of gear was dragged into (other items' go by item ID, in
+-- Categories.lua).
 local _, ns = ...
 local API = ns.API
 
@@ -28,12 +30,14 @@ local gearAt = {} -- the same for sellGear
 local pinned = {} -- [itemID] = true
 local pinnedGear = {} -- [item GUID] = { bag, slot }
 local pinAt = {} -- by slot, for pinnedGear
+local catGear = {} -- [item GUID] = { bag, slot, category id }
+local catAt = {} -- [bag] = { [slot] = category id }
 
 local function ByPlace(into, from)
 	wipe(into)
 	for _, pos in pairs(from) do
 		into[pos[1]] = into[pos[1]] or {}
-		into[pos[1]][pos[2]] = true
+		into[pos[1]][pos[2]] = pos[3] or true
 	end
 end
 
@@ -41,13 +45,15 @@ local function Rebuild()
 	ByPlace(at, locks)
 	ByPlace(gearAt, sellGear)
 	ByPlace(pinAt, pinnedGear)
+	ByPlace(catAt, catGear)
 end
 
--- Weapons and armor.
+-- Weapons and armor: marked one by one.
 local function IsGear(itemID)
 	local classID = itemID and select(6, API.GetItemInfoInstant(itemID))
 	return classID == 2 or classID == 4
 end
+Marks.IsGear = IsGear
 
 ns.On("PLAYER_LOGIN", function()
 	local key = ns.CharacterKey()
@@ -59,8 +65,9 @@ ns.On("PLAYER_LOGIN", function()
 	char.sellGear = char.sellGear or {}
 	char.pinned = char.pinned or {}
 	char.pinnedGear = char.pinnedGear or {}
+	char.categoryGear = char.categoryGear or {}
 	locks, sell, sellGear = char.lockedItems, char.sell, char.sellGear
-	pinned, pinnedGear = char.pinned, char.pinnedGear
+	pinned, pinnedGear, catGear = char.pinned, char.pinnedGear, char.categoryGear
 	Rebuild()
 end)
 
@@ -69,19 +76,28 @@ function Marks.IsLocked(bag, slot)
 	return t ~= nil and t[slot] == true
 end
 
--- A mark by item ID, or (gear) by the piece in that slot. cached = a bank
--- snapshot's slot (by where the piece was last seen).
+-- A mark on the piece of gear in that slot: its value
+-- (true, or a category id), or nil. cached = a bank snapshot's slot (by where
+-- the piece was last seen).
 local GUIDAt
+local function OnPiece(byGUID, byPlace, itemID, bag, slot, cached)
+	if itemID == nil or not bag or next(byGUID) == nil or not IsGear(itemID) then return nil end
+	local guid
+	if not cached then guid = GUIDAt(bag, slot) end
+	if guid then
+		local pos = byGUID[guid]
+		return pos and (pos[3] or true)
+	end
+	if guid == false then return nil end -- (empty)
+	local t = byPlace[bag] -- (can't be told: where it was last seen)
+	return t and t[slot]
+end
+
+-- A mark by item ID, or by the piece in that slot.
 local function Marked(byID, byGUID, byPlace, itemID, bag, slot, cached)
 	if itemID == nil then return false end
 	if byID[itemID] then return true end
-	if not bag or next(byGUID) == nil or not IsGear(itemID) then return false end
-	local guid
-	if not cached then guid = GUIDAt(bag, slot) end
-	if guid then return byGUID[guid] ~= nil end
-	if guid == false then return false end -- (empty)
-	local t = byPlace[bag] -- (can't be told: where it was last seen)
-	return t ~= nil and t[slot] == true
+	return OnPiece(byGUID, byPlace, itemID, bag, slot, cached) ~= nil
 end
 
 -- Marked as junk. Give the slot for gear (marked one by one).
@@ -91,6 +107,11 @@ end
 
 function Marks.IsPinned(itemID, bag, slot, cached)
 	return Marked(pinned, pinnedGear, pinAt, itemID, bag, slot, cached)
+end
+
+-- The category a piece was dragged into (nil: none of its own).
+function Marks.PieceCategory(itemID, bag, slot, cached)
+	return OnPiece(catGear, catAt, itemID, bag, slot, cached)
 end
 
 function Marks.AnyPinned()
@@ -195,6 +216,32 @@ function Marks.SetPinned(itemID, bag, slot, on)
 	Changed()
 end
 
+-- Put a piece of gear in a category, or (id nil) take it
+-- out. Returns true if done.
+function Marks.SetPieceCategory(itemID, bag, slot, id)
+	local guid = bag and GUIDAt(bag, slot)
+	if not guid then
+		Refuse("Move gear in your bags, or at the bank.")
+		return false
+	end
+	catGear[guid] = id and { bag, slot, id } or nil
+	Changed()
+	return true
+end
+
+-- Pieces (this character's) in a category: how many, or (clear) take them out.
+function Marks.PiecesIn(id, clear)
+	local n = 0
+	for guid, pos in pairs(catGear) do
+		if pos[3] == id then
+			n = n + 1
+			if clear then catGear[guid] = nil end
+		end
+	end
+	if clear and n > 0 then Changed() end
+	return n
+end
+
 ---------------------------------------------------------------------------
 -- Following locked items (and gear marked as junk or pinned) as they move
 ---------------------------------------------------------------------------
@@ -233,7 +280,8 @@ local function Follow()
 	local a = FollowAll(locks)
 	local b = FollowAll(sellGear)
 	local c = FollowAll(pinnedGear)
-	if a or b or c then Changed() end
+	local d = FollowAll(catGear)
+	if a or b or c or d then Changed() end
 end
 
 -- Gear marked as junk by item ID (before it was by piece): the pieces you
@@ -255,10 +303,39 @@ local function MoveGearMarks()
 	Changed()
 end
 
+-- Gear dragged into a category by item ID (before it was by piece): the pieces in your bags now keep it.
+local function MoveCategoryItems()
+	local items = ns.db.categoryItems
+	if not items then return end
+	local any = false
+	for _, bag in ipairs(ns.GetInventoryBagIDs()) do
+		for slot = 1, API.GetNumSlots(bag) do
+			local info = API.GetSlotInfo(bag, slot)
+			local id = info and items[info.itemID]
+			local guid = id and IsGear(info.itemID) and GUIDAt(bag, slot)
+			if guid and not catGear[guid] then
+				catGear[guid] = { bag, slot, id }
+				any = true
+			end
+		end
+	end
+	for itemID in pairs(items) do
+		if IsGear(itemID) then
+			items[itemID] = nil
+			any = true
+		end
+	end
+	if any then
+		Changed()
+		ns.Categories.Changed()
+	end
+end
+
 ns.On("PLAYER_LOGIN", function()
 	C_Timer.After(5, function()
 		ready = true
 		ns.SafeCall(MoveGearMarks)
+		ns.SafeCall(MoveCategoryItems)
 		Follow()
 	end)
 end)

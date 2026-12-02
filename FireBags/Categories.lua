@@ -16,6 +16,8 @@
 -- Saved (all characters): db.categories = { { id, name, bags, bank }, ... }
 -- in order; db.categoryRules["<class>"] / ["<class>:<subclass>"] = id (or
 -- "general"); db.categoryItems[itemID] = id (or "general"), from dragging.
+-- Gear (weapons, armor) is dragged in by the piece, not every copy of it
+-- (Marks.lua, per character).
 local _, ns = ...
 local API = ns.API
 
@@ -75,10 +77,12 @@ function Cat.RuleOf(itemID)
 end
 
 -- The category (id) an item shows in, in that window; General if its
--- category isn't shown there. (Junk is up to the caller.)
-function Cat.Of(itemID, where)
+-- category isn't shown there. (Junk is up to the caller.) bag, slot, cached:
+-- where it is (as Marks.IsPinned), for a piece dragged in on its own.
+function Cat.Of(itemID, where, bag, slot, cached)
 	if not itemID then return GENERAL end
-	local id = ns.db.categoryItems[itemID] or Cat.RuleOf(itemID)
+	local id = ns.Marks.PieceCategory(itemID, bag, slot, cached)
+		or ns.db.categoryItems[itemID] or Cat.RuleOf(itemID)
 	if id == GENERAL then return GENERAL end
 	local c = Cat.Find(id)
 	if not (c and c[where]) then return GENERAL end
@@ -205,7 +209,7 @@ function Cat.View(window, sections, where, itemAt, cached)
 							pins[#pins + 1] = { entry.bag, slot }
 						end
 						if isNew then counts[RECENT] = (counts[RECENT] or 0) + 1 end
-						local cat = junk and JUNK or Cat.Of(id, where)
+						local cat = junk and JUNK or Cat.Of(id, where, entry.bag, slot, cached)
 						if cat ~= GENERAL then
 							counts[cat] = (counts[cat] or 0) + 1
 							icons[cat] = icons[cat] or icon
@@ -282,8 +286,13 @@ function Cat.Put(itemID, target, link, bag, slot)
 		target = GENERAL
 	end
 	local items = ns.db.categoryItems
-	items[itemID] = nil
-	if Cat.RuleOf(itemID) ~= target then items[itemID] = target end
+	local own = Cat.RuleOf(itemID) ~= target and target or nil
+	if Marks.IsGear(itemID) then
+		items[itemID] = nil
+		Marks.SetPieceCategory(itemID, bag, slot, own)
+	else
+		items[itemID] = own
+	end
 	Cat.Changed()
 end
 

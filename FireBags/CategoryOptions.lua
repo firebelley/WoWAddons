@@ -93,7 +93,7 @@ local function DraggedCount(id)
 	for _, v in pairs(ns.db.categoryItems) do
 		if v == id then n = n + 1 end
 	end
-	return n
+	return n + ns.Marks.PiecesIn(id)
 end
 
 local function ClearDragged(id)
@@ -101,6 +101,7 @@ local function ClearDragged(id)
 	for k, v in pairs(items) do
 		if v == id then items[k] = nil end
 	end
+	ns.Marks.PiecesIn(id, true)
 	Cat.Changed()
 end
 
@@ -245,6 +246,7 @@ local function Build(parent)
 		for k, v in pairs(ns.db.categoryItems) do
 			if v == c.id then ns.db.categoryItems[k] = nil end
 		end
+		ns.Marks.PiecesIn(c.id, true)
 		selected = GENERAL
 		Cat.Changed()
 		Redraw()
