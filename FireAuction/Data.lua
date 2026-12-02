@@ -348,9 +348,9 @@ function Data.TrendDays()
 end
 
 -- A straight line through the daily prices of the trend period (least squares).
--- Returns slope (copper per day), the line's value today, and how many days
--- back the oldest price in the period is; nil with fewer than two days of
--- prices.
+-- Returns slope (copper per day), the line's value today, how many days back
+-- the oldest price in the period is, and that price; nil with fewer than two
+-- days of prices.
 function Data.Fit(rec)
 	local today = Data.Today()
 	local from = today - Data.TrendDays()
@@ -367,19 +367,21 @@ function Data.Fit(rec)
 	local den = n * sxx - sx * sx
 	if den == 0 then return nil end
 	local slope = (n * sxy - sx * sy) / den
-	return slope, (sy - slope * sx) / n, math.max(1, today - oldest)
+	return slope, (sy - slope * sx) / n, math.max(1, today - oldest), rec.d[oldest]
 end
 
 -- How much the price moved over the days the trend period has prices for
 -- (span: at most the trend period), in percent, and what the line projects
 -- for the same time ahead. Only measuring the days that have prices keeps two
 -- days of history from being stretched into a week-long rise or fall.
+-- The move is from the real price on the period's first day to the line's
+-- today: the line's own start can be far below any real price (flat for a
+-- week, then a jump: 2s to 12s read as +2000%).
 -- Returns pct, projected, slope, now, span; nil without enough history.
 function Data.Trend(rec)
-	local slope, now, span = Data.Fit(rec)
+	local slope, now, span, before = Data.Fit(rec)
 	if not slope then return nil end
-	local before = now - slope * span
-	if before <= 0 or now <= 0 then return nil end
+	if not before or before <= 0 or now <= 0 then return nil end
 	return (now - before) / before * 100, math.max(0, now + slope * span), slope, now, span
 end
 
