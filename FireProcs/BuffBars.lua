@@ -75,24 +75,29 @@ local function SetHiddenColor(bar, button, info)
 end
 
 -- Total length of a weapon enchant: the longest time left seen for it.
+-- A weapon can carry several (Spellstone and Wizard Oil on one main hand), so
+-- the enchant meant is the one whose time left matches this icon's - not just
+-- the first on that weapon, which mixed their lengths up.
+local MATCH = 3 -- seconds of difference still counted as the same time left
 local function EnchantTotal(info)
 	local inv = info.ID
 	local left = info.expirationTime
 	if type(inv) ~= "number" or type(left) ~= "number" or API.IsSecret(left) then return nil end
 	left = left - GetTime()
-	local key = "slot" .. inv -- if the enchant can't be identified: per weapon slot
+	local key, best
 	if C_Item and C_Item.GetWeaponEnchantInfo then
 		local ok, list = pcall(C_Item.GetWeaponEnchantInfo, inv - 16)
 		if ok and type(list) == "table" then
 			for _, e in pairs(list) do
-				local id = type(e) == "table" and e.enchantID
-				if id and not API.IsSecret(id) and id ~= 0 then
-					key = id
-					break
+				local id, ms = type(e) == "table" and e.enchantID, type(e) == "table" and e.timeLeft
+				if id and ms and not API.IsSecret(id) and not API.IsSecret(ms) and id ~= 0 then
+					local off = math.abs(ms / 1000 - left)
+					if off <= MATCH and (not best or off < best) then key, best = id, off end
 				end
 			end
 		end
 	end
+	if not key then return nil end -- can't tell which enchant: no bar rather than a wrong one
 	local known = ns.db.enchantDurations
 	local seen = math.ceil(left / 60) * 60
 	if not known[key] or seen > known[key] then known[key] = seen end

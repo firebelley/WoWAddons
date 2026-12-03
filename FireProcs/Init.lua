@@ -123,6 +123,13 @@ ns.On("ADDON_LOADED", function(name)
 	db.selfBuffs = db.selfBuffs or {} -- [buff name] = { icon, on, group } for buff reminders
 	db.enchantNames = db.enchantNames or {} -- [weapon enchant ID] = name read from the weapon's tooltip
 	db.enchantDurations = db.enchantDurations or {} -- [weapon enchant ID] = longest seconds left seen (BuffBars.lua)
+	-- Two enchants on one weapon used to get each other's length (Wizard Oil
+	-- saved as 2 hours, from a Spellstone): forget them once; each is learned
+	-- again the next time it's applied.
+	if not db.enchantDurationsMatched then
+		wipe(db.enchantDurations)
+		db.enchantDurationsMatched = true
+	end
 	-- Buffs "a spell of yours gives under another name" used to be learned from
 	-- anything appearing as you cast (someone's Battle Shout, an elixir): those
 	-- are dropped once; real ones (Demonic Sacrifice's) are learned again.
