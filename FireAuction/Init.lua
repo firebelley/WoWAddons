@@ -207,6 +207,7 @@ ns.On("ADDON_LOADED", function(name)
 	db.recipes = db.recipes or {} -- [recipeID] = { o = output itemID, m = made per craft, r = { { qty, itemID, ... }, ... } }
 	db.craftMaxPrice, db.targetProfit = nil, nil -- replaced by craftWorth
 	db.quickBuy = db.quickBuy or {} -- [itemID] = { want = how many, max = copper each } (QuickBuy.lua)
+	-- db.randomItems: [itemID] = true for items with random suffixes, each priced on its own (Data.lua)
 	ns.db = db
 	local moved = ns.MergeBlankRealm and ns.MergeBlankRealm(db)
 	if moved and moved > 0 then ns.Print("prices and sales saved without a realm name were put back under " .. db.realmName .. ".") end

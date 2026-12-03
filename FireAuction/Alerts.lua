@@ -34,7 +34,7 @@ local queue = {}
 
 local function ItemText(id, rec)
 	local name = ns.Data.Name(id, rec) or ("item " .. id)
-	local q = C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+	local q = C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(ns.Data.ItemID(id))
 	local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
 	return (c and c.hex) and (c.hex .. name .. "|r") or name
 end
@@ -44,7 +44,7 @@ local function Flush()
 	queue = {}
 	if #list == 0 then return end
 	for _, e in ipairs(list) do
-		local link = C_Item and C_Item.GetItemInfo and select(2, C_Item.GetItemInfo(e.id))
+		local link = ns.Data.Link(e.id, e.rec)
 		ns.Print(("|cffffd200Alert:|r %s %s %s |cff999999(your alert: %s; %s auction house, %s)|r"):format(
 			link or ItemText(e.id, e.rec), e.low and "is down to" or "is up to", ns.Money(e.price),
 			(e.low and "at or below " or "at or above ") .. ns.Money(e.limit), ns.HouseName(e.house),

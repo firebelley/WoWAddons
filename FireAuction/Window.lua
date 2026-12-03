@@ -45,7 +45,9 @@ local function View()
 	return view or ns.house or "faction"
 end
 
-local function ItemIcon(id)
+-- (ids here are Data.lua's keys: a suffix's key for "of the Monkey" items.)
+local function ItemIcon(key)
+	local id = ns.Data.ItemID(key)
 	return (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id))
 		or (GetItemIcon and GetItemIcon(id)) or 134400 -- question mark
 end
@@ -76,8 +78,8 @@ end
 -- Rows at their alert price: green at or below it (cheap), orange at or above.
 local ALERT_COLORS = { below = { 0.25, 1, 0.25 }, above = { 1, 0.55, 0.1 } }
 
-local function QualityColor(id)
-	local q = C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+local function QualityColor(key)
+	local q = C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(ns.Data.ItemID(key))
 	local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
 	if c then return c.r, c.g, c.b end
 	return 1, 1, 1
@@ -97,7 +99,7 @@ local function BuildResults()
 	for id, rec in pairs(realm.items) do
 		local name = ns.Data.Name(id, rec)
 		if not name and C_Item and C_Item.RequestLoadItemDataByID then
-			pcall(C_Item.RequestLoadItemDataByID, id)
+			pcall(C_Item.RequestLoadItemDataByID, ns.Data.ItemID(id))
 		end
 		if query == "" or (name and name:lower():find(query, 1, true)) then
 			local entry = { id = id, rec = rec, name = name or ("item " .. id), fav = IsFavorite(id),
@@ -514,7 +516,8 @@ end
 
 -- Stackable items (cloth, herbs...) are sold by the each like commodities:
 -- the stacks they were listed in don't matter.
-local function Stackable(id, list)
+local function Stackable(key, list)
+	local id = ns.Data.ItemID(key)
 	local max = C_Item and C_Item.GetItemMaxStackSizeByID and C_Item.GetItemMaxStackSizeByID(id)
 	if not max and GetItemInfo then max = select(8, GetItemInfo(id)) end
 	if max then return max > 1 end
@@ -943,7 +946,7 @@ local function Build()
 		row:SetScript("OnEnter", function(self)
 			if not self.entry then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetItemByID(self.entry.id)
+			ns.Data.SetTooltip(GameTooltip, self.entry.id, self.entry.rec)
 			if self.entry.alert then
 				local a = ns.Alerts.Get(self.entry.id, View())
 				local limit = self.entry.alert == "below" and a and a.below or a and a.above
@@ -1026,13 +1029,13 @@ local function Build()
 	titleHover:SetScript("OnEnter", function(self)
 		if not selected then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetItemByID(selected)
+		ns.Data.SetTooltip(GameTooltip, selected, ns.Data.Get(selected, View()))
 		GameTooltip:Show()
 	end)
 	titleHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	titleHover:SetScript("OnClick", function()
 		if not (selected and IsModifiedClick and IsModifiedClick()) then return end
-		local link = select(2, (C_Item and C_Item.GetItemInfo or GetItemInfo)(selected))
+		local link = ns.Data.Link(selected, ns.Data.Get(selected, View()))
 		if link and HandleModifiedItemClick then HandleModifiedItemClick(link) end
 	end)
 
@@ -1255,7 +1258,7 @@ end
 local lastLink, lastTime
 local function OnLinkClicked(link)
 	if not (search and search:HasFocus() and type(link) == "string") then return end
-	local id = tonumber(link:match("item:(%d+)"))
+	local id = ns.Data.KeyFromLink(link)
 	if not id then return end
 	local now = GetTime()
 	if link == lastLink and now == lastTime then return end

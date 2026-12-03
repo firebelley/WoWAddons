@@ -48,16 +48,18 @@
 -- A stream is used once it's all there; one with messages missing is
 -- dropped (a scan's latest prices are still taken) and asked for again.
 --
--- Version 6 (this) replaced the per-item checksums of 2-5. Versions don't
--- mix: messages from another version are ignored, and you're told once (per
--- member) that someone needs to update.
+-- Version 6 replaced the per-item checksums of 2-5; 7 (this) keeps each
+-- suffix of a random-suffix item apart, under its own key (Data.lua): ids
+-- can be keys, and the mixed records of before aren't sent or taken.
+-- Versions don't mix: messages from another version are ignored, and you're
+-- told once (per member) that someone needs to update.
 local _, ns = ...
 
 local Sync = {}
 ns.Sync = Sync
 
 local PREFIX = "FireAH"
-local VERSION = 6
+local VERSION = 7
 local MAX_LEN = 250      -- characters per message (the game allows 255)
 local MAX_DAYS = 60      -- days of history compared and shared
 local HELLO_DELAY = 12   -- seconds after logging in
@@ -540,7 +542,7 @@ local function Prepare(s)
 			local T = Held(realm)
 			if T == 0 then return end
 			for id, rec in pairs(realm.items) do
-				if rec.s == T and (rec.q or 0) > 0 then ids[#ids + 1] = id end
+				if rec.s == T and (rec.q or 0) > 0 and not ns.Data.IsRandom(id) then ids[#ids + 1] = id end
 			end
 			table.sort(ids)
 			local recs = {}
@@ -563,7 +565,7 @@ local function Prepare(s)
 			if not set or #set == 0 then return end
 			set = { unpack(set) }
 			for id, rec in pairs(realm.items) do
-				if rec.d and rec.d[d] then ids[#ids + 1] = id end
+				if rec.d and rec.d[d] and not ns.Data.IsRandom(id) then ids[#ids + 1] = id end
 			end
 			table.sort(ids)
 			local recs = {}
@@ -655,6 +657,23 @@ end)
 ---------------------------------------------------------------------------
 local function Sane(p) return p and p > 0 and p < 1e11 end
 
+-- Received records, { { id, ... }, ... }, as they can be used: a suffix's
+-- key tells us its item has suffixes (Data.MarkRandom), and an item known
+-- to have them is left out under its plain ID (every suffix mixed: kept by
+-- someone who hasn't seen them apart yet).
+local MAX_KEY = 2 ^ 40
+local function Usable(recs)
+	local Data = ns.Data
+	for _, e in ipairs(recs) do
+		if e[1] >= Data.VARIANT then Data.MarkRandom(Data.ItemID(e[1])) end
+	end
+	local out = {}
+	for _, e in ipairs(recs) do
+		if e[1] >= Data.VARIANT or not Data.IsRandom(e[1]) then out[#out + 1] = e end
+	end
+	return out
+end
+
 -- A scan: the latest prices (newest per item wins); when it's all there,
 -- also into its day, and if it's newer than anything we have, what wasn't
 -- in it isn't listed any more.
@@ -676,7 +695,7 @@ local function UseScan(st, complete)
 					local p = r:Num()
 					local m = p + r:Num()
 					local q = r:Num()
-					if id > 0 and id < 10000000 and Sane(p) and Sane(m) and q > 0 and q < 1e7 then
+					if id > 0 and id < MAX_KEY and Sane(p) and Sane(m) and q > 0 and q < 1e7 then
 						recs[#recs + 1] = { id, p, m, q }
 					end
 				end
@@ -685,6 +704,7 @@ local function UseScan(st, complete)
 		end
 		if seq % 20 == 0 then Pause() end
 	end
+	recs = Usable(recs)
 	local day = floor(T / DAY)
 	local today = Today()
 	local intoDay = complete and day >= today - (ns.db.historyDays or 30) and day <= today
@@ -755,13 +775,14 @@ local function UseDay(st)
 					e[7] = a > 0 and base + Unzig(a - 1) or nil
 					e[8] = b > 0 and base + Unzig(b - 1) or nil
 				end
-				if id > 0 and id < 10000000 then recs[#recs + 1] = e end
+				if id > 0 and id < MAX_KEY then recs[#recs + 1] = e end
 			end
 		end)
 		if not ok then return end
 		if seq % 20 == 0 then Pause() end
 	end
 	-- From here on in one go: nothing else changes the day halfway.
+	recs = Usable(recs)
 	local mine = realm.scans[d] or {}
 	local outcome = Outcome(theirs, mine)
 	if not outcome then return end

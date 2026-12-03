@@ -141,10 +141,13 @@ function ns.Reset()
 	ns.Window.Refresh()
 end
 
--- Copper each, and whether it's an auction price (false = vendor).
-function ns.UnitValue(itemID)
+-- Copper each, and whether it's an auction price (false = vendor). link:
+-- the looted item's, for a random-suffix item's own price ("of the Monkey").
+function ns.UnitValue(itemID, link)
 	if FireAuction and FireAuction.Price then
-		local ok, market = pcall(FireAuction.Price, itemID)
+		local ok, market = false, nil
+		if link then ok, market = pcall(FireAuction.Price, link) end
+		if not (ok and market) then ok, market = pcall(FireAuction.Price, itemID) end
 		if ok and market and market > 0 then return market, true end
 	end
 	local vendor = select(11, GetItemInfo(itemID))

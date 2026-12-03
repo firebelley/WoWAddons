@@ -58,23 +58,56 @@ local function ListingKey(buyout, count, bid)
 	return ("%.0f,%d,%.0f"):format(buyout, count, bid)
 end
 
--- groups: for Volume.lua, { [itemID] = { [key] = { count, shortest time-left band } } },
--- key "seller|unit price" - or just the unit price when the seller isn't
+-- Which item a listing is priced as (Data.lua, "Random-suffix items"): its
+-- item ID, or for a suffix ("of the Monkey") that suffix's key, and the
+-- listing's link then. A suffix is only looked for when the listing's name
+-- isn't the item's own (or the item's known to have them), so plain items
+-- never need their link. nil: one of an item with suffixes whose suffix
+-- can't be read - left out rather than mixed in.
+-- names: this scan's { [itemID] = the item's own name, or false }.
+local function PriceKey(i, itemID, name, names)
+	local random = ns.Data.IsRandom(itemID)
+	if not random then
+		if not name or name == "" then return itemID end
+		local own = names[itemID]
+		if own == nil then
+			own = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(itemID) or false
+			names[itemID] = own
+		end
+		-- (Its own name not known yet: as a plain item, this scan.)
+		if not own or own == name then return itemID end
+	end
+	local ok, link = false, nil
+	if AH.GetReplicateItemLink then ok, link = pcall(AH.GetReplicateItemLink, i) end
+	local id, suffix = ns.Data.ParseLink(ok and link or nil)
+	if id == itemID and suffix ~= 0 then return ns.Data.Key(itemID, suffix), link end
+	if random then return nil end
+	return itemID
+end
+
+-- groups: for Volume.lua, { [key] = { [gkey] = { count, shortest time-left band } } },
+-- gkey "seller|unit price" - or just the unit price when the seller isn't
 -- given (always, on Forever): a number, no new string for every auction.
 -- Listings are counted as { [buyout] = { [stack] = auctions } } while
 -- reading, and made into ListingKey's keys once at the end (one string per
 -- different listing, not per auction).
-local function ReadOne(i, prices, bidOnly, groups)
+-- Everything is by PriceKey's key; random: { [itemID] = true } for the
+-- items found to have suffixes.
+local function ReadOne(i, prices, bidOnly, groups, names, random)
 	local ok, name, _, count, _, _, _, _, minBid, _, buyout, bidAmount, _, _, owner, _, _, itemID =
 		pcall(AH.GetReplicateItemInfo, i)
 	if not (ok and type(itemID) == "number" and itemID > 0) then return false end
 	if not (count and count > 0) then return true end
+	local key, link = PriceKey(i, itemID, name, names)
+	if not key then return true end
+	if key ~= itemID then random[itemID] = true end
 	if buyout and buyout > 0 then
 		local unit = buyout / count
-		local p = prices[itemID]
+		local p = prices[key]
 		if not p then
 			p = { low = unit, qty = 0, counts = {} }
-			prices[itemID] = p
+			prices[key] = p
+			if link then p.lk = ns.Data.ShortItemString(link) end
 		elseif unit < p.low then
 			p.low = unit
 		end
@@ -86,10 +119,10 @@ local function ReadOne(i, prices, bidOnly, groups)
 			p.counts[buyout] = stacks
 		end
 		stacks[count] = (stacks[count] or 0) + 1
-		local g = groups[itemID]
+		local g = groups[key]
 		if not g then
 			g = {}
-			groups[itemID] = g
+			groups[key] = g
 		end
 		local gkey = math.floor(unit + 0.5)
 		if type(owner) == "string" then gkey = owner .. "|" .. gkey end
@@ -105,10 +138,10 @@ local function ReadOne(i, prices, bidOnly, groups)
 	else
 		-- Bid-only: no buyout, so not part of the price, but still a listing.
 		local bid = (bidAmount and bidAmount > 0) and bidAmount or minBid or 0
-		local list = bidOnly[itemID]
+		local list = bidOnly[key]
 		if not list then
 			list = {}
-			bidOnly[itemID] = list
+			bidOnly[key] = list
 		end
 		local key = ListingKey(0, count, bid)
 		list[key] = (list[key] or 0) + 1
@@ -122,9 +155,10 @@ local function ReadChunk(self)
 	local stop = debugprofilestop() + BUDGET
 	local i, total = self.index, self.total
 	local prices, bidOnly, groups = self.prices, self.bidOnly, self.groups
+	local names, random = self.names, self.random
 	local read = self.read
 	while i <= total do
-		if ReadOne(i, prices, bidOnly, groups) then read = read + 1 end
+		if ReadOne(i, prices, bidOnly, groups, names, random) then read = read + 1 end
 		i = i + 1
 		if i % 64 == 0 and debugprofilestop() > stop then break end
 	end
@@ -165,7 +199,7 @@ reader:SetScript("OnUpdate", function(self)
 				for key, n in pairs(list) do p.list[key] = (p.list[key] or 0) + n end
 			end
 		end
-		ns.Data.CommitScan(self.prices, true, self.house)
+		ns.Data.CommitScan(self.prices, true, self.house, self.random)
 		local gone, gap
 		if ns.Volume then
 			local ok, g, s = pcall(ns.Volume.Scanned, self.house, self.groups)
@@ -194,6 +228,7 @@ local function StartReading()
 	-- either way.
 	reader.index, reader.total, reader.read, reader.done = 0, total, 0, false
 	reader.prices, reader.bidOnly, reader.groups = {}, {}, {}
+	reader.names, reader.random = {}, {}
 	reader.house = ns.house or "faction"
 	reader:Show()
 	UpdateBar()

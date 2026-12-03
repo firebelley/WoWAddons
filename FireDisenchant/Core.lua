@@ -186,9 +186,16 @@ end
 -- The price window's "Disenchant" sort: gear listed under what it
 -- disenchants for, by profit.
 ---------------------------------------------------------------------------
-local function Profit(itemID, house)
+-- key: the price window's (a random-suffix item's suffix has its own: its
+-- price by the key, what it disenchants into by its item ID).
+local function ItemID(key)
+	return FireAuction.ItemID and FireAuction.ItemID(key) or key
+end
+
+local function Profit(key, house)
+	local itemID = ItemID(key)
 	if not ns.Kind(itemID) then return nil end
-	local _, lowest, listed = FireAuction.Price(itemID, house)
+	local _, lowest, listed = FireAuction.Price(key, house)
 	if not lowest or listed == 0 then return nil end
 	local value = ns.Value(itemID, house)
 	return value and value - lowest, value
@@ -200,14 +207,14 @@ if FireAuction and FireAuction.AddSort then
 		label = "Disenchant",
 		help = "gear listed for less than it disenchants for, by profit.",
 		empty = "No gear listed under its disenchant value.",
-		value = function(itemID, house)
-			local profit = Profit(itemID, house)
+		value = function(key, house)
+			local profit = Profit(key, house)
 			return profit and profit >= MIN_PROFIT and profit or nil
 		end,
-		detail = function(itemID, house)
-			local value = ns.Value(itemID, house)
+		detail = function(key, house)
+			local value = ns.Value(ItemID(key), house)
 			if not value then return nil end
-			local profit = Profit(itemID, house)
+			local profit = Profit(key, house)
 			if profit and profit > 0 then
 				return ("Disenchant: %s   Profit: %s"):format(ns.Money(value), ns.Money(profit))
 			end

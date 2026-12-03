@@ -14,9 +14,10 @@ local function AddVendorCost(tooltip, itemID)
 	tooltip:AddDoubleLine("Vendor cost", ns.Money(math.floor(cost + 0.5)), 1, 0.82, 0, 1, 1, 1)
 end
 
-local function AddPrice(tooltip, itemID)
-	if not (ns.db and ns.db.tooltip and itemID) then return end
-	local rec = ns.Data.Get(itemID)
+-- key: the item's ID, or its suffix's key (Data.KeyFromLink).
+local function AddPrice(tooltip, key)
+	if not (ns.db and ns.db.tooltip and key) then return end
+	local rec = ns.Data.Get(key)
 	local market = ns.Data.Market(rec)
 	if not market then return end
 
@@ -123,13 +124,22 @@ local function IsMainTooltip(tooltip)
 	return tooltip == GameTooltip or tooltip == ItemRefTooltip
 end
 
+-- The price's key: by the item's link, which has its suffix (if any).
+local function PriceKey(tooltip, id)
+	local ok, _, link = pcall(tooltip.GetItem, tooltip)
+	local key = ok and ns.Data.KeyFromLink(link)
+	if key and (not id or ns.Data.ItemID(key) == id) then return key end
+	return id
+end
+
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.TooltipDataType then
 	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
 		if not IsMainTooltip(tooltip) then return end
+		local id = data and data.id
 		ns.SafeCall(AddCrateCosts, tooltip)
-		ns.SafeCall(AddVendorCost, tooltip, data and data.id)
-		ns.SafeCall(AddPrice, tooltip, data and data.id)
-		ns.SafeCall(ns.Crafting.AddCraftWorth, tooltip, data and data.id)
+		ns.SafeCall(AddVendorCost, tooltip, id)
+		ns.SafeCall(function() AddPrice(tooltip, PriceKey(tooltip, id)) end)
+		ns.SafeCall(ns.Crafting.AddCraftWorth, tooltip, id)
 	end)
 else
 	for _, tooltip in ipairs({ GameTooltip, ItemRefTooltip }) do
@@ -138,7 +148,7 @@ else
 			local id = link and tonumber(link:match("item:(%d+)"))
 			ns.SafeCall(AddCrateCosts, self)
 			ns.SafeCall(AddVendorCost, self, id)
-			ns.SafeCall(AddPrice, self, id)
+			ns.SafeCall(AddPrice, self, link and ns.Data.KeyFromLink(link) or id)
 			ns.SafeCall(ns.Crafting.AddCraftWorth, self, id)
 		end)
 	end

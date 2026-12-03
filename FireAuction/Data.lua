@@ -1,13 +1,16 @@
 -- The price history, and the trend worked out from it.
 --
 -- Kept per auction house (ns.Realm): your faction's, and the neutral one.
--- Per item (realm.items[itemID]):
+-- Per item (realm.items[key]: the item ID, or a suffix's key - see
+-- "Random-suffix items" below):
 --   p  = lowest buyout per item in the latest scan (copper)
 --   m  = the market price in the latest scan (Data.MarketPrice); missing in
 --        prices saved before it was added - Data.Market falls back to p
 --   q  = how many were listed then (0 = none in the latest full scan)
 --   s  = when that scan was (time())
 --   nm = name
+--   lk = (suffixes only, see "Random-suffix items" below) the item string
+--        of a listing of it, for its tooltip
 --   d  = { [day] = price } - one price per day: the average of that day's
 --        scans' market prices (days saved before market prices: the lowest
 --        buyouts), yours and your guild's
@@ -79,18 +82,145 @@ function Data.Market(rec)
 	return rec and (rec.m or rec.p)
 end
 
+---------------------------------------------------------------------------
+-- Random-suffix items ("of the Monkey", "of Shadow Wrath"): one item ID,
+-- but each suffix is a different item with its own price. Each is kept as
+-- an item of its own, under a key past every real item ID: the item ID plus
+-- VARIANT times the suffix's code. Plain items keep their item ID as key.
+-- An item is taken for one once a scan sees it listed under a name that
+-- isn't its own, with a suffix in the listing's link (ns.db.randomItems
+-- [itemID] = true); what was kept under its plain ID before - every suffix
+-- mixed together - is dropped then (Data.MarkRandom).
+-- Keys go wherever item IDs did; anything asking the game about the item
+-- (icon, quality, tooltip) goes by Data.ItemID(key) or Data.ItemString.
+---------------------------------------------------------------------------
+local VARIANT = 1000000
+Data.VARIANT = VARIANT
+
+local function Zig(n) return n >= 0 and 2 * n or -2 * n - 1 end
+local function Unzig(n) return n % 2 == 0 and n / 2 or -(n + 1) / 2 end
+
+-- The key for an item ID and suffix (0 or nil: none).
+function Data.Key(itemID, suffix)
+	if not suffix or suffix == 0 then return itemID end
+	return itemID + Zig(suffix) * VARIANT
+end
+
+-- A key's item ID.
+function Data.ItemID(key)
+	return key and key % VARIANT
+end
+
+-- A key's suffix; nil for a plain item.
+function Data.Suffix(key)
+	local code = math.floor(key / VARIANT)
+	if code <= 0 then return nil end
+	return Unzig(code)
+end
+
+function Data.IsRandom(itemID)
+	local list = ns.db and ns.db.randomItems
+	return list ~= nil and list[itemID] == true
+end
+
+-- An item link's (or item string's) fields after "item:", up to n of them
+-- (as text, "" when empty); nil when it isn't one.
+local function LinkFields(link, n)
+	if type(link) ~= "string" or (issecretvalue and issecretvalue(link)) then return nil end
+	local body = link:match("item:([%-%d:]+)")
+	if not body then return nil end
+	local fields = {}
+	for f in (body .. ":"):gmatch("([^:]*):") do
+		fields[#fields + 1] = f
+		if #fields == n then break end
+	end
+	return fields
+end
+
+-- An item link's item ID and suffix (0: none); nil when it isn't one.
+function Data.ParseLink(link)
+	local f = LinkFields(link, 7)
+	local id = f and tonumber(f[1])
+	if not id then return nil end
+	return id, tonumber(f[7] or "") or 0
+end
+
+-- The item string of a link up to its suffix's unique ID (what the suffix's
+-- stats can depend on), without whose level and spec it was seen at.
+function Data.ShortItemString(link)
+	local f = LinkFields(link, 8)
+	return f and #f >= 7 and ("item:" .. table.concat(f, ":")) or nil
+end
+
+-- The key an item link's prices are under.
+function Data.KeyFromLink(link)
+	local id, suffix = Data.ParseLink(link)
+	if not id then return nil end
+	if suffix ~= 0 and Data.IsRandom(id) then return Data.Key(id, suffix) end
+	return id
+end
+
+-- An item string for the key: for a suffix, the one saved from a listing,
+-- or one made from the suffix.
+function Data.ItemString(key, rec)
+	local suffix = Data.Suffix(key)
+	if not suffix then return "item:" .. key end
+	if rec and type(rec.lk) == "string" then return rec.lk end
+	return ("item:%d::::::%d"):format(Data.ItemID(key), suffix)
+end
+
+-- The key's item link; nil until the game has the item. For a suffix only
+-- when the link shows the suffix's name (when that's known).
+function Data.Link(key, rec)
+	local GetInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
+	if not GetInfo then return nil end
+	local _, link = GetInfo(Data.ItemString(key, rec))
+	if link and Data.Suffix(key) and rec and rec.nm and link:match("%[(.-)%]") ~= rec.nm then return nil end
+	return link
+end
+
+-- Shows the key's item in a tooltip.
+function Data.SetTooltip(tooltip, key, rec)
+	if Data.Suffix(key) then
+		tooltip:SetHyperlink(Data.ItemString(key, rec))
+	else
+		tooltip:SetItemByID(key)
+	end
+end
+
+-- The item has suffixes: its mixed record goes, from every auction house
+-- (with any alert on it: it could never be seen or go off again).
+function Data.MarkRandom(itemID)
+	local db = ns.db
+	if not db or Data.IsRandom(itemID) then return end
+	db.randomItems = db.randomItems or {}
+	db.randomItems[itemID] = true
+	local alerts = false
+	for _, realm in pairs(db.realms or {}) do
+		if realm.items then realm.items[itemID] = nil end
+		if realm.alerts and realm.alerts[itemID] then
+			realm.alerts[itemID] = nil
+			alerts = true
+		end
+	end
+	if alerts and ns.MinimapButton and ns.MinimapButton.UpdateBadge then ns.SafeCall(ns.MinimapButton.UpdateBadge) end
+end
+
 -- house: see ns.Realm (nil = the auction house you're using).
 function Data.Get(itemID, house)
 	local realm = ns.Realm(house)
 	return realm and itemID and realm.items[itemID]
 end
 
--- prices = { [itemID] = { low = copper, qty = n, name = string|nil } }
+-- prices = { [key] = { low = copper, qty = n, name = string|nil, lk = item
+--   string|nil (suffixes) } }
 -- complete: it was a full scan, so items missing from it aren't listed now.
 -- house: the auction house it was scanned at (see ns.Realm).
-function Data.CommitScan(prices, complete, house)
+-- random: { [itemID] = true } items the scan found suffixes of.
+function Data.CommitScan(prices, complete, house, random)
 	local realm = ns.Realm(house)
 	if not realm then return end
+	for id in pairs(random or {}) do Data.MarkRandom(id) end
 	local now, today = ns.Now(), Data.Today()
 	Data.InitScans(realm)
 	for id, p in pairs(prices) do
@@ -103,6 +233,7 @@ function Data.CommitScan(prices, complete, house)
 		local market = math.max(low, Data.MarketPrice(p.list) or low)
 		rec.p, rec.m, rec.q, rec.s = low, market, p.qty, now
 		if p.name then rec.nm = p.name end
+		if p.lk then rec.lk = p.lk end
 		if p.list then
 			local parts = {}
 			for key, count in pairs(p.list) do parts[#parts + 1] = count .. "," .. key end
@@ -410,10 +541,20 @@ function Data.Listings(rec)
 	return list
 end
 
-function Data.Name(itemID, rec)
+-- key: an item ID, or a suffix's key (see "Random-suffix items").
+function Data.Name(key, rec)
 	local name = rec and rec.nm
-	if not name and C_Item and C_Item.GetItemNameByID then
-		name = C_Item.GetItemNameByID(itemID)
+	if name then return name end
+	if Data.Suffix(key) then
+		-- (Synced ones come without names: the game's, not remembered - it
+		-- may give the plain item's name; the next scan brings the real one.)
+		local GetInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
+		name = GetInfo and GetInfo(Data.ItemString(key, rec))
+		if not name and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(Data.ItemID(key)) end
+		return name
+	end
+	if C_Item and C_Item.GetItemNameByID then
+		name = C_Item.GetItemNameByID(key)
 		if name and rec then rec.nm = name end
 	end
 	return name

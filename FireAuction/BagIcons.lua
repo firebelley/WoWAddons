@@ -15,8 +15,8 @@ local COIN = "Interface\\AddOns\\FireAuction\\Valuable"
 local function IsValuable(link, isBound)
 	local db = ns.db
 	if not (db and db.markValuable and link) or isBound then return false end
-	local id = tonumber(link:match("item:(%d+)"))
-	local rec = id and ns.Data.Get(id)
+	local key = ns.Data.KeyFromLink(link) -- (a suffix's own price, for "of the Monkey" ones)
+	local rec = key and ns.Data.Get(key)
 	local price = ns.Data.Market(rec)
 	return price and price >= (db.markPrice or 0) or false
 end

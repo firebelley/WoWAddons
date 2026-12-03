@@ -392,7 +392,7 @@ SlashCmdList.FIREAUCTION = function(input)
 	else
 		ns.Window.Show()
 		local text = strtrim(input)
-		local id = tonumber(text:match("item:(%d+)"))
+		local id = ns.Data.KeyFromLink(text)
 		local name = text:match("%[(.-)%]") or text
 		ns.Window.Search(name, id)
 	end

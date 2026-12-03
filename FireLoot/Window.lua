@@ -214,7 +214,7 @@ function Window.Refresh()
 	itemsValue = 0
 	for id, it in pairs(c.items) do
 		if it.n > 0 then
-			local each, auction = ns.UnitValue(id)
+			local each, auction = ns.UnitValue(id, it.link)
 			local e = { id = id, n = it.n, gone = it.gone or 0, link = it.link, each = each, auction = auction, value = each * it.n }
 			itemsValue = itemsValue + e.value
 			list[#list + 1] = e
