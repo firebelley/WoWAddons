@@ -12,6 +12,7 @@ Bags.lua
 Marks.lua
 Categories.lua
 Window.lua
+Menu.lua
 ItemButtons.lua
 NewItems.lua
 Sort.lua

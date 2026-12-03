@@ -159,6 +159,9 @@ local window = ns.CreateWindow({
 window.catWhere = "bank"
 ns.bank = window
 
+-- The settings gear, where the bag window has it.
+ns.Menu.AddGear(window):SetPoint("TOPRIGHT", window, "TOPRIGHT", -window.metrics.right - 2, window.metrics.statusY + 3)
+
 sortTab = window:AddTab({
 	title = "Sort Bank",
 	text = function()

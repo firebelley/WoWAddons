@@ -23,10 +23,12 @@ local function AddTotals(sections)
 end
 
 ---------------------------------------------------------------------------
--- Currency in the title bar (right side)
+-- Currencies in the title bar (right side), right to left: each its amount
+-- and icon, with its own tooltip.
 ---------------------------------------------------------------------------
-local CURRENCY_NAME = "Merchant's Favor"
+local CURRENCY_NAMES = { "Merchant's Favor", "Tarnished Undermine Real" }
 local MAX_CURRENCY_ID = 5000
+local CURRENCY_GAP = 10
 
 local function GetCurrencyInfo(id)
 	if not (C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo) then return nil end
@@ -70,21 +72,65 @@ local function FindCurrencyID(name)
 	return found
 end
 
-local currencyID, searched
+-- [name] = currency ID; each searched for once per session (it's slow).
+local ids, searched = {}, {}
+
+local function Lookup(name)
+	if not ids[name] and not searched[name] then
+		searched[name] = true
+		ids[name] = FindCurrencyID(name)
+	end
+	return ids[name]
+end
+
+local currencyEntries = {}
+
+local function CurrencyEntry(window, i)
+	local e = currencyEntries[i]
+	if e then return e end
+	e = CreateFrame("Frame", nil, window.titleRight)
+	e:SetHeight(16)
+	e:EnableMouse(true)
+	e.text = e:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	e.text:SetPoint("RIGHT")
+	e:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+		if GameTooltip.SetCurrencyByID then
+			GameTooltip:SetCurrencyByID(self.id)
+		else
+			GameTooltip:SetText(self.name)
+		end
+		GameTooltip:Show()
+	end)
+	e:SetScript("OnLeave", GameTooltip_Hide)
+	currencyEntries[i] = e
+	return e
+end
 
 local function UpdateCurrency(window)
-	if not currencyID and not searched then
-		searched = true -- only search once per session
-		currencyID = FindCurrencyID(CURRENCY_NAME)
+	local bar = window.titleRight
+	local x, n = 0, 0
+	for _, name in ipairs(CURRENCY_NAMES) do
+		local id = Lookup(name)
+		local info = id and GetCurrencyInfo(id)
+		if info then
+			n = n + 1
+			local e = CurrencyEntry(window, n)
+			e.id, e.name = id, name
+			local amount = info.quantity or 0
+			local text = BreakUpLargeNumbers and BreakUpLargeNumbers(amount) or amount
+			e.text:SetText(text .. (info.iconFileID and ("|T" .. info.iconFileID .. ":0:0:2:0|t") or ""))
+			e:SetWidth(math.max(1, e.text:GetStringWidth()))
+			e:ClearAllPoints()
+			e:SetPoint("RIGHT", bar, "RIGHT", -x, 0)
+			e:Show()
+			x = x + e:GetWidth() + CURRENCY_GAP
+		end
 	end
-	local info = currencyID and GetCurrencyInfo(currencyID)
-	if not info then
-		window:SetTitleRight(nil)
-		return
-	end
-	local amount = BreakUpLargeNumbers and BreakUpLargeNumbers(info.quantity or 0) or (info.quantity or 0)
-	local icon = info.iconFileID and ("|T" .. info.iconFileID .. ":0:0:2:0|t") or ""
-	window:SetTitleRight(amount .. icon)
+	for i = n + 1, #currencyEntries do currencyEntries[i]:Hide() end
+	bar.text:SetText("")
+	bar:SetWidth(math.max(1, x - CURRENCY_GAP))
+	bar:SetShown(n > 0)
 end
 
 local function Refresh(window)
@@ -145,20 +191,7 @@ window.bankTab = window:AddTab({
 	onClick = function() ns.ToggleBank() end,
 })
 
--- Currency tooltip.
-window.titleRight:EnableMouse(true)
-window.titleRight:SetScript("OnEnter", function(self)
-	if not currencyID then return end
-	GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-	if GameTooltip.SetCurrencyByID then
-		GameTooltip:SetCurrencyByID(currencyID)
-	else
-		GameTooltip:SetText(CURRENCY_NAME)
-	end
-	GameTooltip:Show()
-end)
-window.titleRight:SetScript("OnLeave", GameTooltip_Hide)
-
+-- (Each currency has its own tooltip: CurrencyEntry.)
 ns.On("CURRENCY_DISPLAY_UPDATE", function()
 	if window:IsShown() then UpdateCurrency(window) end
 end)
@@ -196,8 +229,11 @@ end
 if not search then
 	search = CreateFrame("EditBox", "FireBagsSearchBox", window, "InputBoxTemplate")
 end
+-- The settings gear at the right end, the search box beside it.
+local gear = ns.Menu.AddGear(window)
+gear:SetPoint("TOPRIGHT", window, "TOPRIGHT", -window.metrics.right - 2, window.metrics.statusY + 3)
 search:SetSize(150, 20)
-search:SetPoint("TOPRIGHT", window, "TOPRIGHT", -window.metrics.right - 4, window.metrics.statusY + 3)
+search:SetPoint("RIGHT", gear, "LEFT", -6, 0)
 search:SetAutoFocus(false)
 search:HookScript("OnTextChanged", function(self)
 	ns.ItemButtons.SetSearch(self:GetText())

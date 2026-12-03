@@ -151,6 +151,12 @@ local function Build(parent)
 	local bankBox = Checkbox("Categories list in your bank",
 		"The same, in the bank window.", 16, -72,
 		function() return ns.db.categoriesBank end, SetMode("categoriesBank"))
+	local groupBox = Checkbox("Group All Items by category",
+		"All Items shows each category in its own section, with empty slots under General.", 300, -46,
+		function() return ns.db.categoryGroups end, SetMode("categoryGroups"))
+	local freeBox = Checkbox("Collapse free slots",
+		"In grouped All Items, General's empty slots are one tile showing how many.", 300, -72,
+		function() return ns.db.collapseFree end, SetMode("collapseFree"))
 
 	local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	hint:SetPoint("TOPLEFT", 20, -104)
@@ -440,6 +446,8 @@ local function Build(parent)
 	function Redraw()
 		bagsBox:SetChecked(ns.db.categoriesBags and true or false)
 		bankBox:SetChecked(ns.db.categoriesBank and true or false)
+		groupBox:SetChecked(ns.db.categoryGroups and true or false)
+		freeBox:SetChecked(ns.db.collapseFree and true or false)
 
 		-- The list: General, yours, Junk.
 		local ids = { GENERAL }

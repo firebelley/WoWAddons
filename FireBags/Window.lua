@@ -295,6 +295,28 @@ end
 -- per row (option), as tall as its rows option. The slots are in a scroll
 -- area (self.fbContent; buttons go in it), with a scrollbar when they don't fit.
 ---------------------------------------------------------------------------
+-- A section's title: its name, how full it is, and a hairline to the right
+-- edge. A Button, so the grouped All Items' titles take dropped items
+-- (section.dropId, Categories.lua).
+function Window:Header(i)
+	local h = self.headers[i]
+	if h then return h end
+	h = CreateFrame("Button", nil, self.fbContent)
+	h.text = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	h.text:SetPoint("TOPLEFT", 1, -3)
+	h.text:SetJustifyH("LEFT")
+	h.line = h:CreateTexture(nil, "ARTWORK")
+	h.line:SetColorTexture(1, 0.82, 0, 0.22)
+	h.line:SetHeight(1)
+	h.line:SetPoint("LEFT", h.text, "RIGHT", 8, 0)
+	-- (Nothing in it: a line saying so, a slot high.)
+	h.hint = h:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	h.hint:SetPoint("LEFT", h, "TOPLEFT", 4, -SECTION_TITLE - SLOT / 2)
+	ns.Categories.SetupHeader(h)
+	self.headers[i] = h
+	return h
+end
+
 function Window:LayoutSections(sections, acquire)
 	local m = self.metrics
 	local cols = ns.db[self.opts.columnsKey]
@@ -306,38 +328,41 @@ function Window:LayoutSections(sections, acquire)
 	-- whole bag's worth); only the ones no longer used are hidden at the end.
 	local previous = self.shownButtons
 	self.shownButtons = {}
-	for _, label in ipairs(self.labels) do label:Hide() end
-	if self.emptyText then self.emptyText:Hide() end
 
 	local gridWidth = cols * SLOT + (cols - 1) * SPACING
 	local width = math.max(MIN_WIDTH, left + gridWidth + SCROLLBAR + m.right)
 	local y = 0 -- (in the scroll area, from its top)
-	local labelIndex = 0
+	local headerIndex = 0
 	local anySlots = false
 	local extras = {} -- addButtons shown
 
 	for i, section in ipairs(sections) do
 		if section.numSlots > 0 or section.alwaysShow then
 			anySlots = true
+			local header
 			if section.title then
-				labelIndex = labelIndex + 1
-				local label = self.labels[labelIndex]
-				if not label then
-					label = content:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-					label:SetJustifyH("LEFT")
-					self.labels[labelIndex] = label
-				end
-				label:ClearAllPoints()
-				label:SetPoint("TOPLEFT", content, "TOPLEFT", 2, y - 2)
+				headerIndex = headerIndex + 1
+				header = self:Header(headerIndex)
+				header:ClearAllPoints()
+				header:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
+				header:SetSize(gridWidth, SECTION_TITLE)
 				local text = section.title
 				if section.extra then text = text .. "  |cffffffff" .. section.extra .. "|r" end
+				local used = section.numSlots - section.numFree
 				if section.countOnly then
-					label:SetText(("%s  |cffaaaaaa%d|r"):format(text, section.numSlots - section.numFree))
+					text = ("%s  |cff8c8c8c%d|r"):format(text, used)
 				else
-					label:SetText(("%s  |cffaaaaaa%d/%d|r"):format(
-						text, section.numSlots - section.numFree, section.numSlots))
+					text = ("%s  |cff8c8c8c%d/%d|r"):format(text, used, section.numSlots)
 				end
-				label:Show()
+				-- (An empty one that takes drops: just its title, saying so.)
+				local compact = section.dropId and section.numSlots == 0 and not section.addButton
+				if compact then text = text .. "   |cff5c5c5cdrop items here|r" end
+				header.text:SetText(text)
+				header.line:SetWidth(math.max(1, gridWidth - header.text:GetStringWidth() - 10))
+				header.dropId = section.dropId
+				header:EnableMouse(section.dropId ~= nil)
+				header.hint:Hide()
+				header:Show()
 				y = y - SECTION_TITLE
 			end
 
@@ -382,15 +407,16 @@ function Window:LayoutSections(sections, acquire)
 			end
 
 			if index == 0 then
-				-- (Nothing in it: a line saying so, a slot high.)
-				if not self.emptyText then
-					self.emptyText = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+				if header and section.dropId then
+					y = y + SECTION_GAP / 2 -- (title only: tighter)
+				else
+					if header then
+						header.hint:SetText("Nothing here. Drag items onto it in the list.")
+						header.hint:Show()
+						header:SetHeight(SECTION_TITLE + SLOT)
+					end
+					y = y - SLOT
 				end
-				self.emptyText:ClearAllPoints()
-				self.emptyText:SetPoint("LEFT", content, "TOPLEFT", 4, y - SLOT / 2)
-				self.emptyText:SetText("Nothing here. Drag items onto it in the list.")
-				self.emptyText:Show()
-				y = y - SLOT
 			else
 				local rows = math.ceil(index / cols)
 				y = y - rows * (SLOT + SPACING) + SPACING
@@ -402,6 +428,7 @@ function Window:LayoutSections(sections, acquire)
 	for b in pairs(previous) do
 		if not self.shownButtons[b] then b:Hide() end
 	end
+	for j = headerIndex + 1, #self.headers do self.headers[j]:Hide() end
 	for b in pairs(self.shownExtras or {}) do
 		if not extras[b] then b:Hide() end
 	end
@@ -425,6 +452,9 @@ function Window:LayoutSections(sections, acquire)
 	local needed = contentHeight > view + 1
 	if scroll.ScrollBar then scroll.ScrollBar:SetShown(needed) end
 	if not needed then scroll:SetVerticalScroll(0) end
+	-- The categories list runs the scroll area's full height.
+	local sidebar = self.fbSidebar
+	if sidebar and sidebar:IsShown() then sidebar:SetHeight(view) end
 
 	local height = m.top + view + m.bottom + (self.footerText and FOOTER_HEIGHT or 0)
 	local bar = self.bottomBar
@@ -516,7 +546,7 @@ function ns.CreateWindow(opts)
 	f.opts = opts
 	f.metrics = metrics
 	f.tabs = {}
-	f.labels = {}
+	f.headers = {}
 	f.shownButtons = {}
 	f.dirty = true
 

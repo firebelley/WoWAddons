@@ -1,6 +1,10 @@
 -- Categories (option, off by default; bags and bank each): a sidebar on the
 -- window's left -
 --   All Items:  your bags as they are, with pinned items in a row on top too
+--               (or, option "Group All Items by category": General, each of
+--               your categories and Junk in titled sections, empty slots in
+--               General - or, option "Collapse free slots", one tile with how
+--               many; drop an item on a title to put it there)
 --   Pinned:     items you pinned (Marks.lua)
 --   Recent:     new items (bags only)
 --   yours:      by item type (Options > FireBags > Categories), or dragged in
@@ -100,7 +104,7 @@ end
 
 -- Forget what a window showed (its lists are made afresh next time).
 function Cat.Release(window)
-	window.fbViewKeys, window.fbPinKeys = nil, nil
+	window.fbViewKeys, window.fbPinKeys, window.fbGroupKeys, window.fbGroupShown = nil, nil, nil, nil
 end
 
 ---------------------------------------------------------------------------
@@ -123,9 +127,9 @@ local ALL, PINNED, RECENT = "all", "pinned", "recent"
 Cat.ALL, Cat.PINNED, Cat.RECENT = ALL, PINNED, RECENT
 
 local SIDEBAR_WIDTH = 150
-local SIDEBAR_COLLAPSED = 20
+local SIDEBAR_COLLAPSED = 26
 local ROW = 22
-local HEADER = 20
+local HEADER = 22
 
 local function EntryName(id)
 	if id == ALL then return "All Items" end
@@ -168,6 +172,89 @@ local function WatchRelease(window)
 	end)
 end
 
+-- All Items, grouped (option): the normal bags' slots under General (with
+-- every empty slot), each category shown there, then Junk; special bags and
+-- the keyring keep their own sections, after. Option collapseFree: General's
+-- empty slots are one tile at its end instead, with how many (FreeTile).
+-- slotCat: ["bag:slot"] = the item's category (false: can't be read now;
+-- nil: empty). While held, every slot stays in the section it was in (and a
+-- slot just emptied stays, empty).
+local FreeTile -- (below)
+local function Group(window, sections, where, slotCat, hold, cached)
+	local pool, others = {}, {}
+	for _, s in ipairs(sections) do
+		if s.family == 0 and s.key ~= "keyring" then pool[#pool + 1] = s else others[#others + 1] = s end
+	end
+	if #pool == 0 then
+		window.fbGroupKeys = nil
+		return sections
+	end
+
+	local previous = window.fbGroupKeys
+	local byId = {}
+	local function Section(id)
+		local s = byId[id]
+		if not s then
+			s = { key = "cat:" .. id, title = Cat.Name(id), dropId = id, family = 0, plain = true,
+				slots = {}, numSlots = 0, numFree = 0, countOnly = id ~= GENERAL }
+			byId[id] = s
+		end
+		return s
+	end
+	Section(GENERAL)
+
+	local assigned, shown, free = {}, {}, {}
+	local collapse = ns.db.collapseFree
+	local wasShown = hold and window.fbGroupShown
+	for _, s in ipairs(pool) do
+		for _, entry in ipairs(s.bags) do
+			for slot = 1, entry.numSlots do
+				local key = entry.bag .. ":" .. slot
+				local cat = slotCat[key]
+				local id = hold and previous and previous[key]
+				if not id then
+					if cat == nil then
+						id = GENERAL
+					elseif cat == false then
+						id = previous and previous[key] or GENERAL
+					else
+						id = cat
+					end
+				end
+				-- (A category deleted or hidden here meanwhile: General.)
+				if id ~= GENERAL and id ~= JUNK then
+					local c = Cat.Find(id)
+					if not (c and c[where]) then id = GENERAL end
+				end
+				assigned[key] = id
+				local section = Section(id)
+				section.numSlots = section.numSlots + 1
+				if cat == nil then section.numFree = section.numFree + 1 end
+				if collapse and cat == nil and id == GENERAL and not (wasShown and wasShown[key]) then
+					free[#free + 1] = { entry.bag, slot }
+				else
+					section.slots[#section.slots + 1] = { entry.bag, slot }
+					shown[key] = true
+				end
+			end
+		end
+	end
+	window.fbGroupKeys, window.fbGroupShown = assigned, shown
+	if #free > 0 then byId[GENERAL].addButton = FreeTile(window, free, cached) end
+
+	local result = { byId[GENERAL] }
+	for _, c in ipairs(ns.db.categories) do
+		if c[where] then
+			-- (Always shown: even empty, to drop items on.)
+			if not byId[c.id] and c.always then Section(c.id).alwaysShow = true end
+			if byId[c.id] then result[#result + 1] = byId[c.id] end
+		end
+	end
+	if byId[JUNK] then result[#result + 1] = byId[JUNK] end
+	for _, s in ipairs(others) do result[#result + 1] = s end
+	return result
+end
+
 local UpdateSidebar, PinAddButton -- (below)
 
 -- No list (off, or nothing to show yet).
@@ -193,8 +280,10 @@ function Cat.View(window, sections, where, itemAt, cached)
 	end
 
 	local filter = window.fbFilter or ALL
+	local grouping = filter == ALL and ns.db.categoryGroups
 	local counts, icons = {}, {}
 	local matched, pins = {}, {}
+	local slotCat = grouping and {} or nil -- ["bag:slot"] = category; false: can't be read
 	local Marks = ns.Marks
 	for _, section in ipairs(sections) do
 		for _, entry in ipairs(section.bags) do
@@ -217,6 +306,9 @@ function Cat.View(window, sections, where, itemAt, cached)
 						if filter == cat or (filter == PINNED and pinned) or (filter == RECENT and isNew) then
 							matched[#matched + 1] = { entry.bag, slot }
 						end
+						if slotCat then slotCat[entry.bag .. ":" .. slot] = cat end
+					elseif slotCat then
+						slotCat[entry.bag .. ":" .. slot] = false
 					end
 				end
 			end
@@ -235,14 +327,20 @@ function Cat.View(window, sections, where, itemAt, cached)
 		window.fbViewKeys = nil
 		pins = Keep(pins, window.fbPinKeys, hold)
 		window.fbPinKeys = Keys(pins)
-		if #pins == 0 then return sections end
+		local body = sections
+		if grouping then
+			body = Group(window, sections, where, slotCat, hold, cached)
+		else
+			window.fbGroupKeys = nil
+		end
+		if #pins == 0 then return body end
 		local result = { {
-			key = "pinned", title = "Pinned", family = 0, plain = true, countOnly = true,
+			key = "pinned", title = "Pinned", family = 0, plain = true, countOnly = true, dropId = PINNED,
 			slots = pins, numSlots = #pins, numFree = 0, tag = "pin", addButton = PinAddButton(window),
 		} }
-		local first = sections[1]
+		local first = body[1]
 		if first and not first.title then first.title = where == "bank" and "Bank" or "Bags" end
-		for _, s in ipairs(sections) do result[#result + 1] = s end
+		for _, s in ipairs(body) do result[#result + 1] = s end
 		return result
 	end
 
@@ -343,32 +441,42 @@ local function SetCollapsed(window, on)
 	window:RequestRefresh()
 end
 
+-- The look: the game's own - a tooltip-edged box, the quest log's row
+-- highlight on hover, and its selected-quest bar on the one shown.
+local GOLD = { 1, 0.82, 0 }
+
 local function Row(bar, i)
 	local r = bar.rows[i]
 	if r then return r end
 	r = CreateFrame("Button", nil, bar)
 	r:SetSize(SIDEBAR_WIDTH - 8, ROW)
 	r:RegisterForClicks("LeftButtonUp")
+	r.sel = r:CreateTexture(nil, "BACKGROUND")
+	r.sel:SetTexture("Interface\\QuestFrame\\UI-QuestLogTitleHighlight")
+	r.sel:SetBlendMode("ADD")
+	r.sel:SetVertexColor(1, 0.82, 0.2, 0.55)
+	r.sel:SetAllPoints()
+	local hl = r:CreateTexture(nil, "HIGHLIGHT")
+	hl:SetTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+	hl:SetBlendMode("ADD")
+	hl:SetAllPoints()
 	r.icon = r:CreateTexture(nil, "ARTWORK")
 	r.icon:SetSize(16, 16)
 	r.icon:SetPoint("LEFT", 4, 0)
 	r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-	r.count = r:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+	r.count = r:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	r.count:SetPoint("RIGHT", -4, 0)
 	r.text = r:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	r.text:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
 	r.text:SetPoint("RIGHT", r.count, "LEFT", -4, 0)
 	r.text:SetJustifyH("LEFT")
 	r.text:SetWordWrap(false)
-	local hl = r:CreateTexture(nil, "HIGHLIGHT")
-	hl:SetTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
-	hl:SetBlendMode("ADD")
-	hl:SetAllPoints()
-	r.sel = r:CreateTexture(nil, "BACKGROUND")
-	r.sel:SetTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
-	r.sel:SetVertexColor(1, 0.8, 0.2, 0.7)
-	r.sel:SetBlendMode("ADD")
-	r.sel:SetAllPoints()
+	-- (Gold text on the one shown, white on the rest; counts grey.)
+	function r:SetSelected(on)
+		self.sel:SetShown(on)
+		self.text:SetFontObject(on and "GameFontNormalSmall" or "GameFontHighlightSmall")
+		self.count:SetTextColor(0.6, 0.6, 0.6)
+	end
 
 	local function Drop(self)
 		if CursorHasItem() then
@@ -405,35 +513,49 @@ end
 local function Sidebar(window)
 	local bar = window.fbSidebar
 	if bar then return bar end
-	bar = CreateFrame("Frame", nil, window)
+	local ok, f = pcall(CreateFrame, "Frame", nil, window, "BackdropTemplate")
+	bar = ok and f or CreateFrame("Frame", nil, window)
 	bar.rows = {}
+	if bar.SetBackdrop then
+		-- A box with the tooltip's edge, dark inside.
+		bar:SetBackdrop({
+			bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			tile = true, tileSize = 16, edgeSize = 12,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		bar:SetBackdropColor(0, 0, 0, 0.45)
+		bar:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+	end
 	local title = bar:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-	title:SetPoint("TOPLEFT", 4, -4)
+	title:SetPoint("TOPLEFT", 9, -8)
 	title:SetText("Categories")
 	bar.title = title
-	local line = bar:CreateTexture(nil, "ARTWORK")
-	line:SetColorTexture(1, 1, 1, 0.12)
-	line:SetWidth(1)
-	line:SetPoint("TOPRIGHT", 0, 0)
-	line:SetPoint("BOTTOMRIGHT", 0, 0)
-	bar.line = line
+	-- Between the built-in entries and your categories.
+	bar.sep = bar:CreateTexture(nil, "ARTWORK")
+	bar.sep:SetColorTexture(0.6, 0.6, 0.6, 0.35)
+	bar.sep:SetHeight(1)
 
+	-- The spellbook's page arrows, small: hide or show the list.
 	local toggle = CreateFrame("Button", nil, bar)
-	toggle:SetSize(16, 16)
+	toggle:SetSize(22, 22)
 	toggle:SetPoint("TOPRIGHT", -2, -2)
-	toggle.text = toggle:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-	toggle.text:SetPoint("CENTER")
-	toggle:SetScript("OnClick", function() SetCollapsed(window, not Collapsed(window.catWhere)) end)
+	toggle:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+	function toggle:SetDirection(left)
+		local name = left and "PrevPage" or "NextPage"
+		self:SetNormalTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. name .. "-Up")
+		self:SetPushedTexture("Interface\\Buttons\\UI-SpellbookIcon-" .. name .. "-Down")
+	end
+	toggle:SetScript("OnClick", function()
+		PlaySound(SOUNDKIT and SOUNDKIT.IG_ABILITY_PAGE_TURN or 836)
+		SetCollapsed(window, not Collapsed(window.catWhere))
+	end)
 	toggle:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText(Collapsed(window.catWhere) and "Show categories" or "Hide categories")
 		GameTooltip:Show()
 	end)
 	toggle:SetScript("OnLeave", GameTooltip_Hide)
-	local hl = toggle:CreateTexture(nil, "HIGHLIGHT")
-	hl:SetTexture("Interface\\Buttons\\UI-Common-MouseHilight")
-	hl:SetBlendMode("ADD")
-	hl:SetAllPoints()
 	bar.toggle = toggle
 
 	window.fbSidebar = bar
@@ -466,42 +588,51 @@ function UpdateSidebar(window, where, counts, icons, hold)
 	end
 
 	local collapsed = Collapsed(where)
-	bar.toggle.text:SetText(collapsed and ">" or "<")
+	bar.toggle:SetDirection(not collapsed)
 	bar.title:SetShown(not collapsed)
 	if collapsed then
 		for _, r in ipairs(bar.rows) do r:Hide() end
+		bar.sep:Hide()
 		bar:SetSize(SIDEBAR_COLLAPSED, HEADER)
-		window.sidebarWidth, window.sidebarHeight = SIDEBAR_COLLAPSED + 6, HEADER
+		window.sidebarWidth, window.sidebarHeight = SIDEBAR_COLLAPSED + 8, HEADER + 6
 		return listed
 	end
 
-	local y = -HEADER
+	local y = -HEADER - 6
 	local selected = filter or ALL
+	bar.sep:Hide()
 	for i, id in ipairs(ids) do
-		if i == firstCategory then y = y - 6 end -- (a gap before your categories)
+		if i == firstCategory then
+			-- (A line before your categories.)
+			y = y - 4
+			bar.sep:ClearAllPoints()
+			bar.sep:SetPoint("TOPLEFT", 8, y)
+			bar.sep:SetPoint("TOPRIGHT", -8, y)
+			bar.sep:Show()
+			y = y - 5
+		end
 		local r = Row(bar, i)
 		r.id = id
 		r:ClearAllPoints()
-		r:SetPoint("TOPLEFT", 4, y)
+		r:SetPoint("TOPLEFT", 5, y)
 		r.icon:SetTexture(ICONS[id] or icons[id] or DEFAULT_ICON)
 		if id == JUNK then r.icon:SetVertexColor(1, 0.4, 0.3) else r.icon:SetVertexColor(1, 1, 1) end
 		r.text:SetText(EntryName(id))
 		r.count:SetText(counts[id] or 0)
-		r.sel:SetShown(id == selected)
+		r:SetSelected(id == selected)
 		r:Show()
 		y = y - ROW
 	end
 	for i = #ids + 1, #bar.rows do bar.rows[i]:Hide() end
-	bar:SetSize(SIDEBAR_WIDTH, -y + 4)
-	window.sidebarWidth, window.sidebarHeight = SIDEBAR_WIDTH + 8, -y + 4
+	bar:SetSize(SIDEBAR_WIDTH, -y + 6)
+	window.sidebarWidth, window.sidebarHeight = SIDEBAR_WIDTH + 10, -y + 6
 	return listed
 end
 
--- The "+" at the end of the pinned row: drop an item on it to pin it.
-function PinAddButton(window)
-	local b = window.fbPinAdd
-	if b then return b end
-	b = CreateFrame("Button", nil, window.fbContent or window)
+-- A tile the size of a slot (the pin "+", the free slots): an empty bag
+-- slot, with the game's square highlight, and a label.
+local function Tile(window)
+	local b = CreateFrame("Button", nil, window.fbContent or window)
 	b:SetSize(ns.SLOT_SIZE, ns.SLOT_SIZE)
 	local bg = b:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
@@ -511,20 +642,31 @@ function PinAddButton(window)
 		bg:SetTexture("Interface\\Buttons\\UI-EmptySlot-Disabled")
 		bg:SetTexCoord(0.140625, 0.859375, 0.140625, 0.859375)
 	end
-	local plus = b:CreateTexture(nil, "ARTWORK")
-	plus:SetTexture("Interface\\PaperDollInfoFrame\\Character-Plus")
-	plus:SetSize(ns.SLOT_SIZE * 0.45, ns.SLOT_SIZE * 0.45)
-	plus:SetPoint("CENTER")
 	local hl = b:CreateTexture(nil, "HIGHLIGHT")
 	hl:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
 	hl:SetBlendMode("ADD")
 	hl:SetAllPoints()
+	b.label = b:CreateFontString(nil, "ARTWORK", "NumberFontNormal")
+	b.label:SetPoint("CENTER")
+	return b
+end
+
+-- The "+" at the end of the pinned row: drop an item on it to pin it.
+function PinAddButton(window)
+	local b = window.fbPinAdd
+	if b then return b end
+	b = Tile(window)
+	local plus = b:CreateTexture(nil, "ARTWORK")
+	plus:SetTexture("Interface\\PaperDollInfoFrame\\Character-Plus")
+	plus:SetSize(ns.SLOT_SIZE * 0.4, ns.SLOT_SIZE * 0.4)
+	plus:SetPoint("CENTER")
+	plus:SetAlpha(0.8)
 	local function Drop()
 		if CursorHasItem() then ns.SafeCall(Cat.Drop, PINNED) end
 	end
 	b:SetScript("OnClick", Drop)
 	b:SetScript("OnReceiveDrag", Drop)
-	b:SetScript("OnEnter", function(self)
+	b:HookScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText(CursorHasItem() and "Pin" or "Pinned")
 		if not CursorHasItem() then
@@ -532,7 +674,86 @@ function PinAddButton(window)
 		end
 		GameTooltip:Show()
 	end)
-	b:SetScript("OnLeave", GameTooltip_Hide)
+	b:HookScript("OnLeave", GameTooltip_Hide)
 	window.fbPinAdd = b
 	return b
+end
+
+-- The grouped All Items' empty slots, as one tile with how many: drop an
+-- item on it to put it in the first of them. free: { {bag, slot}, ... };
+-- cached: the bank snapshot (nothing to drop into).
+function FreeTile(window, free, cached)
+	local b = window.fbFreeTile
+	if not b then
+		b = Tile(window)
+		-- A faded bag (as on empty slots), the count where a stack's goes.
+		local bag = b:CreateTexture(nil, "BORDER")
+		bag:SetPoint("TOPLEFT", 4, -4)
+		bag:SetPoint("BOTTOMRIGHT", -4, 4)
+		bag:SetTexture("Interface\\Icons\\INV_Misc_Bag_08")
+		bag:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		bag:SetDesaturated(true)
+		bag:SetAlpha(0.35)
+		b.label:ClearAllPoints()
+		b.label:SetPoint("BOTTOMRIGHT", -3, 3)
+		b:RegisterForClicks("LeftButtonUp")
+		local function Drop(self)
+			if self.cached or not CursorHasItem() then return end
+			for _, s in ipairs(self.free) do
+				if not API.GetSlotInfo(s[1], s[2]) then
+					API.Pickup(s[1], s[2])
+					return
+				end
+			end
+		end
+		b:SetScript("OnClick", Drop)
+		b:SetScript("OnReceiveDrag", Drop)
+		b:HookScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(("%d free slot%s"):format(#self.free, #self.free == 1 and "" or "s"))
+			if not self.cached then GameTooltip:AddLine("Drop an item here to put it in one.", 1, 1, 1, true) end
+			GameTooltip:Show()
+		end)
+		b:HookScript("OnLeave", GameTooltip_Hide)
+		window.fbFreeTile = b
+	end
+	b.free, b.cached = free, cached
+	b.label:SetText(#free)
+	return b
+end
+
+---------------------------------------------------------------------------
+-- Section titles in the windows (Window.lua) that take a dropped item: the
+-- grouped All Items' (header.dropId: a category id, General, Junk, Pinned).
+---------------------------------------------------------------------------
+local HEADER_HELP = {
+	[GENERAL] = "Drag an item here to take it out of its category.",
+	[PINNED] = "Drag an item here to pin it.",
+	[JUNK] = "Drag an item here to mark it as junk.",
+}
+
+function Cat.SetupHeader(h)
+	h:RegisterForClicks("LeftButtonUp")
+	local hl = h:CreateTexture(nil, "HIGHLIGHT")
+	hl:SetPoint("TOPLEFT")
+	hl:SetPoint("RIGHT")
+	hl:SetHeight(18)
+	hl:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.08)
+	local function Drop(self)
+		if self.dropId and CursorHasItem() then ns.SafeCall(Cat.Drop, self.dropId) end
+	end
+	h:SetScript("OnClick", Drop)
+	h:SetScript("OnReceiveDrag", Drop)
+	h:SetScript("OnEnter", function(self)
+		if not self.dropId then return end
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		if CursorHasItem() then
+			GameTooltip:SetText(self.dropId == GENERAL and "Take out of its category" or DropTip(self.dropId))
+		else
+			GameTooltip:SetText(EntryName(self.dropId))
+			GameTooltip:AddLine(HEADER_HELP[self.dropId] or "Drag an item here to put it in this category.", 1, 1, 1, true)
+		end
+		GameTooltip:Show()
+	end)
+	h:SetScript("OnLeave", GameTooltip_Hide)
 end
