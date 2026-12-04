@@ -13,6 +13,10 @@
 -- or puts back the game's style (what you had before). The style is built on
 -- the game's classic numbers - the only ones its settings shape - so that's
 -- kept on.
+--
+-- SelfText.lua: Scrolling Combat Text for Self, moved by the same settings.
+-- Bars.lua: health bars that slide instead of jumping.
+local _, ns = ...
 local DB -- FireNumbersDB
 
 local function Print(msg) print("|cffff8030FireNumbers|r: " .. msg) end
@@ -100,8 +104,8 @@ local function Build()
 	about:SetPoint("RIGHT", -16, 0)
 	about:SetJustifyH("LEFT")
 	about:SetText("Shapes the game's own damage numbers (only yours). Changes show on your next hits - try them on "
-		.. "a training dummy.")
-	y = y - 30
+		.. "a training dummy. Scrolling Combat Text for Self follows them too.")
+	y = y - 42
 
 	local function Tooltip(widget, label, text)
 		widget:SetScript("OnEnter", function(self)
@@ -150,6 +154,7 @@ local function Build()
 			if set then set(v) else Set(cvar, v) end
 			DB.gameStyle = nil -- tuning: FireNumbers' numbers again
 			KeepClassic()
+			ns.SelfText.Refresh()
 		end)
 		s:SetScript("OnMouseWheel", function(self, delta)
 			self:SetValue(math.max(min, math.min(max, self:GetValue() + delta * step)))
@@ -198,7 +203,7 @@ local function Build()
 	fontLabel:SetText("Font")
 	local fontNote = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	fontNote:SetPoint("LEFT", fontLabel, "RIGHT", 8, 0)
-	fontNote:SetText("shows after you log out and back in")
+	fontNote:SetText("damage numbers change after you log out and back in")
 	y = y - 22
 	local fontButtons = {}
 	for i, f in ipairs(FONTS) do
@@ -219,7 +224,8 @@ local function Build()
 		b:SetScript("OnClick", function()
 			DB.font = f.path
 			for _, other in ipairs(fontButtons) do other.selected:SetShown(other == b) end
-			Print("font: " .. f.name .. " - log out and back in to see it.")
+			ns.SelfText.Refresh()
+			Print("font: " .. f.name .. " - log out and back in to see it on damage numbers.")
 		end)
 		b.path = f.path
 		fontButtons[#fontButtons + 1] = b
@@ -229,6 +235,26 @@ local function Build()
 	end
 	y = y - math.ceil(#FONTS / 3) * 34 - 10
 
+	if ns.Bars.Available() then
+		local check = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+		check:SetPoint("TOPLEFT", 12, y)
+		local label = check.Text or check.text
+		if not label then
+			label = check:CreateFontString(nil, "ARTWORK")
+			label:SetPoint("LEFT", check, "RIGHT", 2, 0)
+		end
+		label:SetFontObject("GameFontHighlight")
+		label:SetText("Smooth health bars")
+		check:SetScript("OnClick", function(self)
+			DB.smoothBars = self:GetChecked() and true or false
+			ns.Bars.SetEnabled(DB.smoothBars)
+		end)
+		Tooltip(check, "Smooth health bars", "Health on the player, target, pet and focus frames and on nameplates "
+			.. "slides to its new value instead of jumping.")
+		refreshers[#refreshers + 1] = function() check:SetChecked(DB.smoothBars == true) end
+		y = y - 34
+	end
+
 	local function Button(text, tooltip, x, onClick)
 		local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 		b:SetSize(170, 22)
@@ -236,6 +262,7 @@ local function Build()
 		b:SetPoint("TOPLEFT", x, y)
 		b:SetScript("OnClick", function()
 			onClick()
+			ns.SelfText.Refresh()
 			for _, fn in ipairs(refreshers) do fn() end
 		end)
 		Tooltip(b, text, tooltip)
@@ -294,9 +321,11 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(_, event, addon)
 	if event == "ADDON_LOADED" then
+		if addon == "Blizzard_CombatText" and DB then ns.SelfText.Hook() end
 		if addon ~= "FireNumbers" then return end
 		FireNumbersDB = type(FireNumbersDB) == "table" and FireNumbersDB or {}
 		DB = FireNumbersDB
+		ns.DB = DB
 		-- The first version turned the game's damage numbers off: put them back.
 		if DB.hidBlizzard then
 			pcall(SetCVar, "floatingCombatTextCombatDamage_v2", DB.blizzardWas or "1")
@@ -320,6 +349,9 @@ events:SetScript("OnEvent", function(_, event, addon)
 		else
 			KeepClassic()
 		end
+		ns.SelfText.Refresh()
+		ns.SelfText.Hook() -- if the game already loaded it
+		ns.Bars.SetEnabled(DB.smoothBars == true)
 		if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then Build() end
 	end
 end)
@@ -327,8 +359,13 @@ end)
 SLASH_FIRENUMBERS1 = "/fnum"
 SLASH_FIRENUMBERS2 = "/firenumbers"
 SlashCmdList.FIRENUMBERS = function(msg)
-	if (msg or ""):lower() == "cvars" then
+	msg = (msg or ""):lower()
+	if msg == "cvars" then
 		ListCVars()
+	elseif msg == "bars" then
+		ns.Bars.Report(Print)
+	elseif msg == "self" or msg == "self test" then
+		ns.SelfText.Report(Print, msg == "self test")
 	else
 		OpenOptions()
 	end
