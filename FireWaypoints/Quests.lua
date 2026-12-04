@@ -1026,6 +1026,10 @@ function Quests.DrawMap(WM, canvas, map)
 			elapsed = 0
 			pcall(MapHover)
 		end)
+		-- The map closing stops the hover checks: take the tooltip down with it.
+		mapLayer:SetScript("OnHide", function(self)
+			if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+		end)
 	end
 	wipe(mapDrawn)
 	local nTris, nSpots = 0, 0
