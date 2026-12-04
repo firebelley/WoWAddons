@@ -104,30 +104,35 @@ local function ListingKey(buyout, count, bid)
 end
 
 -- Which item a listing is priced as (Data.lua, "Random-suffix items"): its
--- item ID, or for a suffix ("of the Monkey") that suffix's key, and the
--- listing's link then. A suffix is only looked for when the listing's name
--- isn't the item's own (or the item's known to have them), so plain items
--- never need their link. nil: one of an item with suffixes whose suffix
--- can't be read - left out rather than mixed in.
+-- item ID, or for a suffix ("of the Monkey") that suffix's key - when the
+-- listing's name is the item's own and more. Also the item's own name then. nil:
+-- one of an item with suffixes that can't be told apart (no names yet) -
+-- left out rather than mixed in.
 -- names: this scan's { [itemID] = the item's own name, or false }.
-local function PriceKey(i, itemID, name, names)
-	local random = ns.Data.IsRandom(itemID)
-	if not random then
-		if not name or name == "" then return itemID end
-		local own = names[itemID]
-		if own == nil then
-			own = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(itemID) or false
-			names[itemID] = own
-		end
-		-- (Its own name not known yet: as a plain item, this scan.)
-		if not own or own == name then return itemID end
+local function PriceKey(itemID, name, names)
+	local own = names[itemID]
+	if own == nil then
+		own = ns.Data.OwnName(itemID) or false
+		names[itemID] = own
 	end
-	local ok, link = false, nil
-	if AH.GetReplicateItemLink then ok, link = pcall(AH.GetReplicateItemLink, i) end
-	local id, suffix = ns.Data.ParseLink(ok and link or nil)
-	if id == itemID and suffix ~= 0 then return ns.Data.Key(itemID, suffix), link end
-	if random then return nil end
-	return itemID
+	local random = ns.Data.IsRandom(itemID)
+	if not own or not name or name == "" then
+		if random then return nil end
+		return itemID
+	end
+	if name == own then
+		-- (One of an item with suffixes listed without one: can't be priced
+		-- apart from the rest, so as one of them it would mix them again.)
+		if random then return nil end
+		return itemID
+	end
+	local key = ns.Data.KeyFromName(itemID, name, own)
+	if key == itemID then
+		-- (A name that isn't its own plus a suffix: not one.)
+		if random then return nil end
+		return itemID
+	end
+	return key, own
 end
 
 -- groups: for Volume.lua, { [key] = { [gkey] = { count, shortest time-left band } } },
@@ -136,23 +141,27 @@ end
 -- Listings are counted as { [buyout] = { [stack] = auctions } } while
 -- reading, and made into ListingKey's keys once at the end (one string per
 -- different listing, not per auction).
--- Everything is by PriceKey's key; random: { [itemID] = true } for the
--- items found to have suffixes.
+-- Everything is by PriceKey's key; random: { [itemID] = its own name } for
+-- the items found to have suffixes.
 local function ReadOne(i, prices, bidOnly, groups, names, random)
 	local ok, name, _, count, _, _, _, _, minBid, _, buyout, bidAmount, _, _, owner, _, _, itemID =
 		pcall(AH.GetReplicateItemInfo, i)
 	if not (ok and type(itemID) == "number" and itemID > 0) then return false end
 	if not (count and count > 0) then return true end
-	local key, link = PriceKey(i, itemID, name, names)
+	local key, own = PriceKey(itemID, name, names)
 	if not key then return true end
-	if key ~= itemID then random[itemID] = true end
+	if own then random[itemID] = own end
 	if buyout and buyout > 0 then
 		local unit = buyout / count
 		local p = prices[key]
 		if not p then
 			p = { low = unit, qty = 0, counts = {} }
 			prices[key] = p
-			if link then p.lk = ns.Data.ShortItemString(link) end
+			-- A suffix's item string, for its tooltip (once per suffix).
+			if own and AH.GetReplicateItemLink then
+				local okLink, link = pcall(AH.GetReplicateItemLink, i)
+				p.lk = okLink and ns.Data.ItemStringOf(link) or nil
+			end
 		elseif unit < p.low then
 			p.low = unit
 		end
