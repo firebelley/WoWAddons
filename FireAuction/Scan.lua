@@ -11,10 +11,15 @@ local AH = C_AuctionHouse
 local Scan = { state = "idle" } -- idle, waiting (asked), settling (data arriving), reading
 ns.Scan = Scan
 
--- Reading takes this much of each frame, however many auctions that is: a
--- fixed 2000 a frame took long enough to make text across the interface
--- (quest tracker, input boxes) flicker while it ran.
-local BUDGET = 5     -- milliseconds of reading a frame
+-- Reading takes part of each frame, however many auctions that is: a fixed
+-- 2000 a frame took long enough to make text across the interface (quest
+-- tracker, input boxes) flicker while it ran. The auction house can't be
+-- used until it's done, so it takes what the frame has to spare: frames
+-- kept to about FRAME_MS (30 a second), reading at least BUDGET_MIN and at
+-- most BUDGET_MAX of each.
+local BUDGET_MIN = 5 -- milliseconds of reading a frame
+local BUDGET_MAX = 25
+local FRAME_MS = 33
 local SETTLE = 1     -- seconds to wait after the last "data arrived" before reading
 local TIMEOUT = 30   -- seconds without an answer before giving up
 
@@ -37,11 +42,51 @@ function Scan.Busy()
 	return Scan.state ~= "idle"
 end
 
+---------------------------------------------------------------------------
+-- How long each part of a scan takes, to find what holds the auction house
+-- up: the last few in FireAuctionDB.scanTimings (and said with /fah debug).
+-- ms: debugprofilestop() times; ready: whether the auction house would take
+-- a request (a search, a purchase) then.
+---------------------------------------------------------------------------
+local TIMINGS_KEPT = 10
+local timing -- this scan's, or nil
+
+local function Ready()
+	if not AH.IsThrottledMessageSystemReady then return "?" end
+	local ok, ready = pcall(AH.IsThrottledMessageSystemReady)
+	return ok and (ready and "yes" or "no") or "?"
+end
+
+local function SaveTiming(result)
+	local t = timing
+	timing = nil
+	if not (t and ns.db) then return end
+	local function S(a, b) return (a and b) and ("%.1fs"):format((b - a) / 1000) or "-" end
+	local function M(a, b) return (a and b) and ("%.0fms"):format(b - a) or "-" end
+	local text = ("%s %s: answer %s, data %s (%d updates), read %s of %s (%d frames, busy %.0fms, worst frame %.0fms, AH busy in %d),"
+		.. " lists %s, save %s, volume %s, archive %s, refresh %s; ready at ask %s, at reading %s, ready again after %s; %s")
+		:format(date("%m-%d %H:%M:%S"), t.auto and "auto" or "manual",
+			S(t.asked, t.first), S(t.first, t.last), t.updates or 0,
+			S(t.readStart, t.readEnd), tostring(t.total or "-"), t.frames or 0, t.busy or 0, t.worst or 0, t.notReady or 0,
+			M(t.readEnd, t.lists), M(t.lists, t.saved), M(t.saved, t.volume), M(t.volume, t.archive), M(t.archive, t.refreshed),
+			t.ready0 or "?", t.readyRead or "?", S(t.asked, t.readyAt), result or "")
+	ns.Debug("scan timing: " .. text)
+	local list = ns.db.scanTimings or {}
+	ns.db.scanTimings = list
+	list[#list + 1] = text
+	while #list > TIMINGS_KEPT do table.remove(list, 1) end
+end
+
+ns.On("AUCTION_HOUSE_THROTTLED_SYSTEM_READY", function()
+	if timing and not timing.readyAt then timing.readyAt = debugprofilestop() end
+end)
+
 local function Finish(msg)
 	Scan.state = "idle"
 	Scan.reader:Hide()
 	token = token + 1
 	if msg then ns.Print(msg) end
+	if timing and not timing.lists then SaveTiming(msg or "stopped") end
 	UpdateBar()
 end
 
@@ -132,9 +177,11 @@ local function ReadOne(i, prices, bidOnly, groups, names, random)
 			g[gkey] = e
 		end
 		e[1] = e[1] + count
-		local okBand, band = false, nil
-		if AH.GetReplicateItemTimeLeft then okBand, band = pcall(AH.GetReplicateItemTimeLeft, i) end
-		if okBand and type(band) == "number" and band < e[2] then e[2] = band end
+		-- (0 is the shortest: no need to ask again.)
+		if e[2] > 0 and AH.GetReplicateItemTimeLeft then
+			local okBand, band = pcall(AH.GetReplicateItemTimeLeft, i)
+			if okBand and type(band) == "number" and band < e[2] then e[2] = band end
+		end
 	else
 		-- Bid-only: no buyout, so not part of the price, but still a listing.
 		local bid = (bidAmount and bidAmount > 0) and bidAmount or minBid or 0
@@ -151,8 +198,9 @@ end
 
 -- One frame's share of the reading. (A named function: a new one each frame
 -- would be garbage for the whole scan.)
-local function ReadChunk(self)
-	local stop = debugprofilestop() + BUDGET
+local function ReadChunk(self, budget)
+	local began = debugprofilestop()
+	local stop = began + budget
 	local i, total = self.index, self.total
 	local prices, bidOnly, groups = self.prices, self.bidOnly, self.groups
 	local names, random = self.names, self.random
@@ -163,6 +211,14 @@ local function ReadChunk(self)
 		if i % 64 == 0 and debugprofilestop() > stop then break end
 	end
 	self.index, self.read = i, read
+	local ms = debugprofilestop() - began
+	self.lastBusy = ms
+	local t = timing
+	if t then
+		t.frames, t.busy = (t.frames or 0) + 1, (t.busy or 0) + ms
+		if ms > (t.worst or 0) then t.worst = ms end
+		if Ready() == "no" then t.notReady = (t.notReady or 0) + 1 end
+	end
 	if self.index > self.total then
 		-- More may have arrived while reading.
 		local total = AH.GetNumReplicateItems() or 0
@@ -174,14 +230,19 @@ local function ReadChunk(self)
 	end
 end
 
-reader:SetScript("OnUpdate", function(self)
-	local ok, err = pcall(ReadChunk, self)
+reader:SetScript("OnUpdate", function(self, elapsed)
+	-- What the last frame spent on everything else.
+	local other = (elapsed or 0) * 1000 - (self.lastBusy or 0)
+	local budget = math.max(BUDGET_MIN, math.min(BUDGET_MAX, FRAME_MS - other))
+	local ok, err = pcall(ReadChunk, self, budget)
 	if not ok then
 		ns.ReportError(err)
 		Finish("scan failed.")
 		return
 	end
 	if self.done then
+		local t = timing
+		if t then t.readEnd = debugprofilestop() end
 		-- Each item's listings as ListingKey's keys (see ReadOne).
 		local items = 0
 		for _, p in pairs(self.prices) do
@@ -199,18 +260,27 @@ reader:SetScript("OnUpdate", function(self)
 				for key, n in pairs(list) do p.list[key] = (p.list[key] or 0) + n end
 			end
 		end
+		if t then t.lists = debugprofilestop() end
 		ns.Data.CommitScan(self.prices, true, self.house, self.random)
+		if t then t.saved = debugprofilestop() end
 		local gone, gap
 		if ns.Volume then
 			local ok, g, s = pcall(ns.Volume.Scanned, self.house, self.groups)
 			if ok then gone, gap = g, s else ns.ReportError(g) end
 		end
+		if t then t.volume = debugprofilestop() end
 		if ns.Archive then ns.SafeCall(ns.Archive.Scanned, self.house, gone, gap) end
+		if t then t.archive = debugprofilestop() end
 		Finish(("scanned %d auctions: prices for %d items saved."):format(self.read, items))
 		if ns.Sync then ns.Sync.ScanDone(self.house) end
 		if ns.Window then ns.Window.Refresh() end
 		if ns.BagIcons then ns.BagIcons.Refresh() end
 		if ns.Crafting then ns.Crafting.Refresh() end
+		if t then
+			t.refreshed = debugprofilestop()
+			timing = t
+			SaveTiming(("%d items"):format(items))
+		end
 	else
 		UpdateBar()
 	end
@@ -224,9 +294,13 @@ local function StartReading()
 		return
 	end
 	Scan.state = "reading"
+	if timing then
+		timing.readStart, timing.total, timing.readyRead = debugprofilestop(), total, Ready()
+	end
 	-- Indices start at 0; reading one past each end costs nothing and works
 	-- either way.
 	reader.index, reader.total, reader.read, reader.done = 0, total, 0, false
+	reader.lastBusy = 0
 	reader.prices, reader.bidOnly, reader.groups = {}, {}, {}
 	reader.names, reader.random = {}, {}
 	reader.house = ns.house or "faction"
@@ -236,6 +310,11 @@ end
 
 ns.On("REPLICATE_ITEM_LIST_UPDATE", function()
 	if Scan.state ~= "waiting" and Scan.state ~= "settling" then return end
+	if timing then
+		local now = debugprofilestop()
+		timing.first = timing.first or now
+		timing.last, timing.updates = now, (timing.updates or 0) + 1
+	end
 	Scan.state = "settling"
 	token = token + 1
 	local mine = token
@@ -267,6 +346,7 @@ function Scan.Start(auto)
 	realm.lastRequest = ns.Now()
 	token = token + 1
 	local mine = token
+	timing = { auto = auto, asked = debugprofilestop(), ready0 = Ready() }
 	AH.ReplicateItems()
 	ns.Debug("asked for a full scan" .. (auto and " (auto)" or ""))
 	UpdateBar()
