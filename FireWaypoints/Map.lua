@@ -39,9 +39,9 @@ local function ShowTooltip(f)
 end
 
 -- Click a pin to track it (an arrow on the minimap), shift-right-click to
--- remove it. A pin takes clicks a little beyond its edge, so it's easy to
--- hit. A pin made mid-fight gets its clicks once the fight ends.
-local HIT_PAD = 0.35 -- extra click area around a pin, as a share of its size
+-- remove it. Only the pin itself takes the mouse (its art doesn't fill its
+-- frame). A pin made mid-fight gets its clicks once the fight ends.
+local HIT_INSET = 0.15 -- frame edge left out of the mouse area, as a share of its size
 local clicksPending = {}
 local function EnableClicks(f)
 	if InCombatLockdown and InCombatLockdown() then
@@ -92,8 +92,13 @@ function ns.CreatePinFrame(parent, size)
 	local font = GameFontNormal:GetFont()
 	f.label:SetFont(font, math.max(9, math.floor(size * 0.45)), "OUTLINE")
 	f.label:SetPoint("BOTTOMLEFT", f, "RIGHT", -size * 0.15, -size * 0.1)
-	local pad = math.floor(size * HIT_PAD + 0.5)
-	f:SetHitRectInsets(-pad, -pad, -pad, -pad)
+	-- (Sizes change: the minimap's edge pins, the size setting.)
+	local function Fit(self, w)
+		local inset = math.floor((w or size) * HIT_INSET + 0.5)
+		self:SetHitRectInsets(inset, inset, inset, inset)
+	end
+	Fit(f, size)
+	f:SetScript("OnSizeChanged", Fit)
 	ns.PinMouse(f)
 	return f
 end
