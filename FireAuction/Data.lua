@@ -90,12 +90,13 @@ end
 -- an item of its own, under a key past every real item ID: the item ID plus
 -- VARIANT times a code worked out from the suffix's name (the same on every
 -- copy, so guild sync agrees). Plain items keep their item ID as key.
--- Told apart by name, not by the link: Forever's links don't have the
--- suffix where Classic's do. An item is taken for one once a scan sees it
--- listed under a name that isn't its own (ns.db.randomItems[itemID] = its
--- own name, or true when only known from sync); what was kept under its
--- plain ID before - every suffix mixed together - is dropped then
--- (Data.MarkRandom).
+-- Told apart by name ("Dark Espadon" + "of Fire Protection"), or - for the
+-- many listings the game gives no name - by the suffix's bonus ID in the
+-- link, once a named listing has shown which suffix that is (Data.SuffixCode).
+-- An item is taken for one once a scan sees a suffix on it
+-- (ns.db.randomItems[itemID] = its own name, or true when not known); what
+-- was kept under its plain ID before - every suffix mixed together - is
+-- dropped then (Data.MarkRandom).
 -- Keys go wherever item IDs did; anything asking the game about the item
 -- (icon, quality, tooltip) goes by Data.ItemID(key) or Data.ItemString.
 ---------------------------------------------------------------------------
@@ -165,15 +166,61 @@ function Data.ItemStringOf(link)
 	return Usable(link) and link:match("item:[%-%d:]+") or nil
 end
 
--- The key an item link's prices are under: by the name it shows, for an
--- item known to have suffixes.
+-- Forever's item strings carry the suffix as a bonus ID: field 13 says how
+-- many, the IDs follow ("item:6557::::::::57:1490::1:1:12718:1:28:5256" -
+-- 12718 is "of the Eagle", on any item).
+local function BonusIDs(itemString)
+	local fields, n = {}, 0
+	for v in (itemString .. ":"):gmatch("([^:]*):") do
+		n = n + 1
+		fields[n] = v
+	end
+	local ids = {}
+	-- (fields[1] is "item", so field k is fields[k + 1].)
+	for k = 15, 14 + (tonumber(fields[14]) or 0) do ids[#ids + 1] = tonumber(fields[k]) end
+	return ids
+end
+
+-- A named listing of a suffix shows which bonus ID that suffix is:
+-- ns.db.suffixBonus[bonusID] = its code (false if two suffixes showed it).
+function Data.LearnSuffix(itemString, key)
+	if not (itemString and ns.db and Data.IsVariant(key)) then return end
+	local ids = BonusIDs(itemString)
+	if #ids ~= 1 then return end
+	local map = ns.db.suffixBonus or {}
+	ns.db.suffixBonus = map
+	local code, was = math.floor(key / VARIANT), map[ids[1]]
+	if was == nil then
+		map[ids[1]] = code
+	elseif was ~= code then
+		map[ids[1]] = false
+	end
+end
+
+-- The code of the suffix an item string shows, if it's a known one; and
+-- whether it has any bonus IDs (none: no suffix).
+function Data.SuffixCode(itemString)
+	local ids = BonusIDs(itemString)
+	local map = ns.db and ns.db.suffixBonus
+	if map then
+		for _, id in ipairs(ids) do
+			if map[id] then return map[id], true end
+		end
+	end
+	return nil, #ids > 0
+end
+
+-- The key an item link's prices are under: for an item known to have
+-- suffixes, by the name it shows, else by its suffix's bonus ID.
 function Data.KeyFromLink(link)
 	local id = Data.LinkItemID(link)
 	if not id then return nil end
 	if not Data.IsRandom(id) then return id end
 	local name = link:match("|h%[(.-)%]|h") or link:match("%[(.-)%]")
-	if not name then return id end
-	return Data.KeyFromName(id, name)
+	local key = name and Data.KeyFromName(id, name) or id
+	if key ~= id then return key end
+	local code = Data.SuffixCode(Data.ItemStringOf(link) or "")
+	return code and id + code * VARIANT or id
 end
 
 -- An item string for the key: for a suffix, the one saved from a listing
@@ -259,8 +306,10 @@ end
 --   string|nil (suffixes) } }
 -- complete: it was a full scan, so items missing from it aren't listed now.
 -- house: the auction house it was scanned at (see ns.Realm).
--- random: { [itemID] = its own name } items the scan found suffixes of.
-function Data.CommitScan(prices, complete, house, random)
+-- random: { [itemID] = own name or true } found to have suffixes in this
+-- scan. unsure: { [itemID] = true } with listings that couldn't be told
+-- apart - their suffixes not seen aren't taken as gone.
+function Data.CommitScan(prices, complete, house, random, unsure)
 	local realm = ns.Realm(house)
 	if not realm then return end
 	for id, own in pairs(random or {}) do Data.MarkRandom(id, own) end
@@ -290,7 +339,7 @@ function Data.CommitScan(prices, complete, house, random)
 	end
 	if complete then
 		for id, rec in pairs(realm.items) do
-			if not prices[id] then rec.q, rec.l = 0, nil end
+			if not prices[id] and not (unsure and id >= VARIANT and unsure[id % VARIANT]) then rec.q, rec.l = 0, nil end
 		end
 		realm.held = now
 	end

@@ -29,7 +29,9 @@ local last = {} -- [house] = { t, groups } the previous scan
 -- (Scan.lua: just the price when the seller isn't given)
 -- Returns what went, { [itemID] = units } (items with none left out), and
 -- the seconds since the scan it's compared with; nil without one.
-function Volume.Scanned(house, groups)
+-- unsure: { [itemID] = true } for items with suffixes some listings of which
+-- the scan couldn't tell apart (Scan.lua): not counted, they'd look sold.
+function Volume.Scanned(house, groups, unsure)
 	local now = ns.Now()
 	local prev = last[house]
 	last[house] = { t = now, groups = groups }
@@ -52,6 +54,7 @@ function Volume.Scanned(house, groups)
 	local mine = me and (me .. "|")
 	local checks = {}
 	for id, before in pairs(prev.groups) do
+		if unsure and unsure[ns.Data.ItemID(id)] then before = {} end
 		local after = groups[id] or {}
 		local gone, own, hadOwn = 0, 0, false
 		for key, e in pairs(before) do

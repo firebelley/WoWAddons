@@ -733,8 +733,10 @@ local function UseScan(st, complete)
 	st.updated = updated
 	if newest then
 		local gone = 0
+		-- (Not suffixes: the scan may not have told them all apart - names
+		-- often don't load - so one missing from it may still be listed.)
 		for id, rec in pairs(realm.items) do
-			if not seen[id] and (rec.q or 0) > 0 and (rec.s or 0) < T then
+			if not seen[id] and id < ns.Data.VARIANT and (rec.q or 0) > 0 and (rec.s or 0) < T then
 				rec.q, rec.l = 0, nil
 				gone = gone + 1
 			end

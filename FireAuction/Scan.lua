@@ -110,36 +110,35 @@ local function ListingKey(buyout, count, bid)
 	return ("%.0f,%d,%.0f"):format(buyout, count, bid)
 end
 
--- Which item a listing is priced as (Data.lua, "Random-suffix items"): its
--- item ID, or for a suffix ("of the Monkey") that suffix's key - when the
--- listing's name is the item's own and more. Also the item's own name then. nil:
--- one of an item with suffixes that can't be told apart (no names yet) -
--- left out rather than mixed in.
+-- Which key a listing is priced under (Data.lua, "Random-suffix items"):
+-- its item ID, or for a suffix ("of the Monkey") that suffix's key - by the
+-- listing's name when it has one, else by the suffix's bonus ID in its link.
+-- Returns the key; for a suffix also the item's own name (true if not
+-- known); and the item string if the link was looked at.
+-- nil: one of an item with suffixes listed without one - left out rather
+-- than mixed in. false: can't tell yet (no name, and no suffix known for
+-- what its link shows).
 -- names: this scan's { [itemID] = the item's own name, or false }.
-local function PriceKey(itemID, name, names)
+local function PriceKey(i, itemID, name, names)
 	local own = names[itemID]
 	if own == nil then
 		own = ns.Data.OwnName(itemID) or false
 		names[itemID] = own
 	end
 	local random = ns.Data.IsRandom(itemID)
-	if not own or not name or name == "" then
-		if random then return nil end
-		return itemID
+	if own and name and name ~= "" then
+		local key = ns.Data.KeyFromName(itemID, name, own)
+		if key ~= itemID then return key, own end
+		if not random then return itemID end
 	end
-	if name == own then
-		-- (One of an item with suffixes listed without one: can't be priced
-		-- apart from the rest, so as one of them it would mix them again.)
-		if random then return nil end
-		return itemID
-	end
-	local key = ns.Data.KeyFromName(itemID, name, own)
-	if key == itemID then
-		-- (A name that isn't its own plus a suffix: not one.)
-		if random then return nil end
-		return itemID
-	end
-	return key, own
+	local ok, link = pcall(AH.GetReplicateItemLink, i)
+	local itemString = ok and ns.Data.ItemStringOf(link)
+	if not itemString then return false end
+	local code, bonuses = ns.Data.SuffixCode(itemString)
+	if code then return itemID + code * ns.Data.VARIANT, own or true, itemString end
+	if bonuses then return false, nil, itemString end
+	if random then return nil end
+	return itemID, nil, itemString
 end
 
 -- groups: for Volume.lua, { [key] = { [gkey] = { count, shortest time-left band } } },
@@ -148,17 +147,18 @@ end
 -- Listings are counted as { [buyout] = { [stack] = auctions } } while
 -- reading, and made into ListingKey's keys once at the end (one string per
 -- different listing, not per auction).
--- Everything is by PriceKey's key; random: { [itemID] = its own name } for
--- the items found to have suffixes.
--- later: put off here (by index) if its name hasn't loaded, asking for its
--- item once (asked: [itemID] = true); nil: take it as it is.
-local function ReadOne(i, prices, bidOnly, groups, names, random, later, asked)
+-- Everything is by PriceKey's key; random: { [itemID] = its own name, or
+-- true } for the items found to have suffixes; unsure: { [itemID] = true }
+-- for items with suffixes some listings of which were left out.
+-- later: put off here (by index) when PriceKey can't tell yet, asking for
+-- its item once (asked: [itemID] = true); nil: the last try.
+local function ReadOne(i, prices, bidOnly, groups, names, random, unsure, later, asked)
 	local ok, name, _, count, _, _, _, _, minBid, _, buyout, bidAmount, _, _, owner, _, _, itemID =
 		pcall(AH.GetReplicateItemInfo, i)
 	if not (ok and type(itemID) == "number" and itemID > 0) then return false end
 	if not (count and count > 0) then return true end
-	local key, own = PriceKey(itemID, name, names)
-	if later and (not name or name == "" or (not key and names[itemID] == false)) then
+	local key, own, itemString = PriceKey(i, itemID, name, names)
+	if key == false and later then
 		later[#later + 1] = i
 		if not asked[itemID] then
 			asked[itemID] = true
@@ -166,7 +166,11 @@ local function ReadOne(i, prices, bidOnly, groups, names, random, later, asked)
 		end
 		return true
 	end
-	if not key then return true end
+	if key == false and not (random[itemID] or ns.Data.IsRandom(itemID)) then key = itemID end
+	if not key then
+		unsure[itemID] = true
+		return true
+	end
 	if own then random[itemID] = own end
 	if buyout and buyout > 0 then
 		local unit = buyout / count
@@ -174,20 +178,22 @@ local function ReadOne(i, prices, bidOnly, groups, names, random, later, asked)
 		if not p then
 			p = { low = unit, qty = 0, counts = {} }
 			prices[key] = p
-			-- A suffix's item string, for its tooltip (once per suffix).
-			if own and AH.GetReplicateItemLink then
-				local okLink, link = pcall(AH.GetReplicateItemLink, i)
-				p.lk = okLink and ns.Data.ItemStringOf(link) or nil
-				-- (A few kept for good: how Forever's links carry the suffix.)
-				local samples = ns.db.suffixSamples or {}
-				ns.db.suffixSamples = samples
-				if p.lk and #samples < 5 then samples[#samples + 1] = (name or "?") .. " " .. p.lk end
+			-- A suffix's item string, for its tooltip, and to learn which
+			-- bonus ID it is (once per suffix).
+			if own then
+				if not itemString then
+					local okLink, link = pcall(AH.GetReplicateItemLink, i)
+					itemString = okLink and ns.Data.ItemStringOf(link) or nil
+				end
+				p.lk = itemString
+				ns.Data.LearnSuffix(itemString, key)
 			end
 		elseif unit < p.low then
 			p.low = unit
 		end
 		p.qty = p.qty + count
-		if name and name ~= "" then p.name = name end
+		-- (Not a suffix's under the item's own name.)
+		if name and name ~= "" and (key == itemID or name ~= own) then p.name = name end
 		local stacks = p.counts[buyout]
 		if not stacks then
 			stacks = {}
@@ -235,14 +241,14 @@ local function ReadChunk(self, budget)
 	local stop = began + budget
 	local i, total = self.index, self.total
 	local prices, bidOnly, groups = self.prices, self.bidOnly, self.groups
-	local names, random = self.names, self.random
+	local names, random, unsure = self.names, self.random, self.unsure
 	local again, asked = self.again, self.asked
 	local later = not self.last and self.later or nil
 	local read = self.read
 	while i <= total do
 		if again then
-			ReadOne(again[i], prices, bidOnly, groups, names, random, later, asked)
-		elseif ReadOne(i, prices, bidOnly, groups, names, random, later, asked) then
+			ReadOne(again[i], prices, bidOnly, groups, names, random, unsure, later, asked)
+		elseif ReadOne(i, prices, bidOnly, groups, names, random, unsure, later, asked) then
 			read = read + 1
 		end
 		i = i + 1
@@ -322,11 +328,11 @@ reader:SetScript("OnUpdate", function(self, elapsed)
 			end
 		end
 		if t then t.lists = debugprofilestop() end
-		ns.Data.CommitScan(self.prices, true, self.house, self.random)
+		ns.Data.CommitScan(self.prices, true, self.house, self.random, self.unsure)
 		if t then t.saved = debugprofilestop() end
 		local gone, gap
 		if ns.Volume then
-			local ok, g, s = pcall(ns.Volume.Scanned, self.house, self.groups)
+			local ok, g, s = pcall(ns.Volume.Scanned, self.house, self.groups, self.unsure)
 			if ok then gone, gap = g, s else ns.ReportError(g) end
 		end
 		if t then t.volume = debugprofilestop() end
@@ -363,7 +369,7 @@ local function StartReading()
 	reader.index, reader.total, reader.read, reader.done = 0, total, 0, false
 	reader.lastBusy = 0
 	reader.prices, reader.bidOnly, reader.groups = {}, {}, {}
-	reader.names, reader.random = {}, {}
+	reader.names, reader.random, reader.unsure = {}, {}, {}
 	reader.later, reader.asked, reader.again = {}, {}, nil
 	reader.last, reader.giveUp, reader.waitUntil = false, nil, nil
 	reader.house = ns.house or "faction"
