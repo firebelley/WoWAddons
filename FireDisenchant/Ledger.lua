@@ -1,9 +1,11 @@
--- Gear bought to disenchant: what you paid on the auction house, and what
--- the materials it gave are worth (FireAuction's market price now, after the
--- auction house's cut). Only gear you bought counts - drops and crafts don't.
+-- Your disenchants and the gear you bought for them: what you paid on the
+-- auction house, and what the materials are worth (FireAuction's market price
+-- now, after the auction house's cut). Every disenchant counts; one of gear
+-- you bought costs what you paid for it, the rest (drops, crafts) nothing.
 --   FireDisenchantDB.buys = { "time itemID price", ... } every buyout of gear
 --   FireDisenchantDB.held = { [itemID] = { n, cost } } bought, not disenchanted yet
---   FireDisenchantDB.flips = { "time itemID cost id:count,...", ... } bought gear disenchanted
+--   FireDisenchantDB.flips = { "time itemID cost id:count,...", ... } every disenchant
+--     (cost 0: not bought; itemID 0: the item couldn't be told)
 local _, ns = ...
 
 local Ledger = {}
@@ -11,12 +13,38 @@ ns.Ledger = Ledger
 
 local LOG_MAX = 20000
 
+-- flips once held only bought gear: the other disenchants (Learn.lua's log)
+-- go in too, once.
+local function AddUnbought(db)
+	local have = {}
+	for _, line in ipairs(db.flips) do
+		local t, id = line:match("^(%d+) (%d+)")
+		if t then have[t .. " " .. id] = (have[t .. " " .. id] or 0) + 1 end
+	end
+	for _, line in ipairs(db.log or {}) do
+		local t, id, out = line:match("^(%d+) (%d+) %d+ %d+ %S+ ?(.*)$")
+		if t then
+			local key = t .. " " .. id
+			if (have[key] or 0) > 0 then
+				have[key] = have[key] - 1
+			else
+				table.insert(db.flips, ("%s %s 0 %s"):format(t, id, out))
+			end
+		end
+	end
+	table.sort(db.flips, function(a, b) return tonumber(a:match("^%d+")) < tonumber(b:match("^%d+")) end)
+end
+
 local function DB()
 	local db = ns.db
 	if not db then return nil end
 	db.buys = db.buys or {}
 	db.held = db.held or {}
 	db.flips = db.flips or {}
+	if (db.ledger or 1) < 2 then
+		AddUnbought(db)
+		db.ledger = 2
+	end
 	return db
 end
 
@@ -67,18 +95,22 @@ ns.On("AUCTION_HOUSE_PURCHASE_COMPLETED", function(auctionID)
 end)
 
 ---------------------------------------------------------------------------
--- Disenchanting one you bought (Learn.lua calls this with what it gave).
+-- A disenchant (Learn.lua calls this with what it gave; itemID nil if it
+-- couldn't tell). Gear you bought costs what you paid; the rest nothing.
 ---------------------------------------------------------------------------
 function Ledger.Disenchanted(itemID, out)
 	local db = DB()
-	local h = db and db.held[itemID]
-	if not (h and h[1] > 0) then return end
-	local cost = h[2] / h[1]
-	h[1], h[2] = h[1] - 1, h[2] - cost
-	if h[1] <= 0 then db.held[itemID] = nil end
+	if not db then return end
+	local h = itemID and db.held[itemID]
+	local cost = 0
+	if h and h[1] > 0 then
+		cost = h[2] / h[1]
+		h[1], h[2] = h[1] - 1, h[2] - cost
+		if h[1] <= 0 then db.held[itemID] = nil end
+	end
 	local parts = {}
 	for id, count in pairs(out) do parts[#parts + 1] = id .. ":" .. count end
-	table.insert(db.flips, ("%d %d %d %s"):format(time(), itemID, math.floor(cost + 0.5), table.concat(parts, ",")))
+	table.insert(db.flips, ("%d %d %d %s"):format(time(), itemID or 0, math.floor(cost + 0.5), table.concat(parts, ",")))
 	Trim(db.flips)
 	Ledger.Changed()
 end

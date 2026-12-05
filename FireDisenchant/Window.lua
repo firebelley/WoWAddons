@@ -1,5 +1,5 @@
--- The profit window (/fde): gear bought to disenchant against what its
--- materials are worth (Ledger.lua), since New session, today, the last 7
+-- The profit window (/fde): your disenchants' materials against what you
+-- paid for the gear (Ledger.lua), since New session, today, the last 7
 -- days or all of it. New session only marks a time (ns.db.sessionStart);
 -- nothing is deleted.
 local _, ns = ...
@@ -100,7 +100,7 @@ function Window.Refresh()
 		lines[#lines + 1] = { ItemName(m.id), m.count, m.value and ns.Money(m.value) or "|cff999999no price|r" }
 	end
 	if s.bought == 0 and s.opened == 0 then
-		lines[#lines + 1] = { "|cff999999Gear you buy on the auction house shows here.|r" }
+		lines[#lines + 1] = { "|cff999999Your disenchants show here.|r" }
 	end
 	for i, line in ipairs(lines) do
 		local r = Row(i)

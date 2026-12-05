@@ -2,11 +2,11 @@
 -- characters), so the values follow what this game really gives.
 --   FireDisenchantDB.seen[kind][itemLevel] = { n = disenchants, [itemID] = total }
 --   FireDisenchantDB.log = { "time itemID itemLevel requiredLevel kind id:count,...", ... }
+--     (itemID 0, kind "unknown": a disenchant whose item couldn't be told)
 -- /fde table: yours next to the table's, per band. (/fde: the profit window, Window.lua.)
 local ADDON, ns = ...
 
 local LOG_MAX = 2000
-local DISENCHANT = 13262
 local LOOT_WAIT = 10 -- seconds from the cast starting to its loot
 
 ns.version = 0 -- goes up with every disenchant recorded
@@ -40,41 +40,42 @@ function ns.Seen(kind, low, high)
 	return n, totals
 end
 
-local function Record(pending, out)
-	local byLevel = db.seen[pending.kind] or {}
-	db.seen[pending.kind] = byLevel
-	local s = byLevel[pending.itemLevel] or { n = 0 }
-	byLevel[pending.itemLevel] = s
-	s.n = s.n + 1
+-- item: what was disenchanted ({ itemID, kind, itemLevel, requiredLevel }),
+-- or nil when it couldn't be told (then only the profit window counts it).
+local function Record(item, out)
+	local s
+	if item then
+		local byLevel = db.seen[item.kind] or {}
+		db.seen[item.kind] = byLevel
+		s = byLevel[item.itemLevel] or { n = 0 }
+		byLevel[item.itemLevel] = s
+		s.n = s.n + 1
+	end
 	local parts = {}
 	for id, count in pairs(out) do
-		s[id] = (s[id] or 0) + count
+		if s then s[id] = (s[id] or 0) + count end
 		parts[#parts + 1] = id .. ":" .. count
 	end
-	table.insert(db.log, ("%d %d %d %d %s %s"):format(time(), pending.itemID, pending.itemLevel,
-		pending.requiredLevel, pending.kind, table.concat(parts, ",")))
+	table.insert(db.log, ("%d %d %d %d %s %s"):format(time(), item and item.itemID or 0, item and item.itemLevel or 0,
+		item and item.requiredLevel or 0, item and item.kind or "unknown", table.concat(parts, ",")))
 	while #db.log > LOG_MAX do table.remove(db.log, 1) end
 	ns.version = ns.version + 1
-	ns.Ledger.Disenchanted(pending.itemID, out)
+	ns.Ledger.Disenchanted(item and item.itemID, out)
 end
 
 ---------------------------------------------------------------------------
--- Seeing a disenchant: the cast starts on a bag item (locked while it
--- casts), then its loot opens.
+-- Seeing a disenchant, by what it gives: loot with enchanting materials in
+-- it, not from a creature. (Not by the spell: with an Arcane Salvager it
+-- may not be plain Disenchant.) What was disenchanted: the gear item locked
+-- in your bags while you cast, else the gear item you last clicked.
 ---------------------------------------------------------------------------
 local function IsSecret(v) return issecretvalue ~= nil and issecretvalue(v) end
 
-local function SpellName(id)
-	if C_Spell and C_Spell.GetSpellName then return C_Spell.GetSpellName(id) end
-	return GetSpellInfo and (GetSpellInfo(id)) or nil
-end
-
-local deName
-local function IsDisenchant(spellID)
-	if spellID == nil or IsSecret(spellID) then return false end
-	if spellID == DISENCHANT then return true end
-	deName = deName or SpellName(DISENCHANT)
-	return deName ~= nil and SpellName(spellID) == deName
+local MATS = {} -- [itemID] = true: everything the table has disenchants give
+for _, bands in pairs(ns.BANDS) do
+	for _, band in ipairs(bands) do
+		for _, o in ipairs(band.outputs) do MATS[o[2]] = true end
+	end
 end
 
 -- The last bag item used (clicking it while Disenchant waits for an item).
@@ -106,51 +107,57 @@ local function Target()
 	return found
 end
 
-local pending -- { itemID, kind, itemLevel, requiredLevel, at }
-
-ns.On("UNIT_SPELLCAST_START", function(unit, _, spellID)
-	if unit ~= "player" or not IsDisenchant(spellID) then return end
-	pending = nil
-	local itemID = Target()
-	if not itemID then return end
+local function Item(itemID, at)
 	local kind, itemLevel, requiredLevel = ns.Kind(itemID)
-	pending = { itemID = itemID, kind = kind, itemLevel = itemLevel, requiredLevel = requiredLevel, at = GetTime() }
-end)
-
-local function CastStopped(unit, _, spellID)
-	if unit == "player" and IsDisenchant(spellID) then pending = nil end
+	if not kind then return nil end
+	return { itemID = itemID, kind = kind, itemLevel = itemLevel, requiredLevel = requiredLevel, at = at }
 end
-ns.On("UNIT_SPELLCAST_INTERRUPTED", CastStopped)
-ns.On("UNIT_SPELLCAST_FAILED", CastStopped)
 
--- Loot from a creature or object isn't a disenchant's.
-local function FromItem()
-	if not GetLootSourceInfo then return true end
+local pending -- Item(): the gear locked during your last cast
+
+-- Any spell of yours (out of combat): which gear item it's on, if any.
+local function Cast(unit, _, spellID)
+	if unit ~= "player" or InCombatLockdown() then return end
+	local itemID = Target()
+	if itemID then pending = Item(itemID, GetTime()) end
+end
+ns.On("UNIT_SPELLCAST_START", Cast)
+ns.On("UNIT_SPELLCAST_CHANNEL_START", Cast)
+ns.On("UNIT_SPELLCAST_SUCCEEDED", Cast)
+
+-- Loot from a creature, a player or a pet isn't a disenchant's.
+local function FromCreature()
+	if not GetLootSourceInfo then return false end
 	local ok, guid = pcall(GetLootSourceInfo, 1)
-	if not ok or type(guid) ~= "string" or IsSecret(guid) then return true end
-	return not (guid:find("^Creature") or guid:find("^GameObject") or guid:find("^Vehicle")
-		or guid:find("^Pet") or guid:find("^Player"))
+	if not ok or type(guid) ~= "string" or IsSecret(guid) then return false end
+	return (guid:find("^Creature") or guid:find("^Vehicle") or guid:find("^Pet") or guid:find("^Player")) ~= nil
 end
+
+local doneAt -- when this loot was read (LOOT_READY and LOOT_OPENED both come)
 
 local function ReadLoot()
-	if not (pending and db) or GetTime() - pending.at > LOOT_WAIT then return end
-	if not FromItem() then return end
-	local out, any = {}, false
+	if doneAt and GetTime() - doneAt < 2 or not db or FromCreature() then return end
+	local out, mats = {}, false
 	for slot = 1, GetNumLootItems() do
 		local link = GetLootSlotLink(slot)
 		local _, _, count = GetLootSlotInfo(slot)
 		local id = type(link) == "string" and not IsSecret(link) and tonumber(link:match("item:(%d+)"))
 		if id and type(count) == "number" and count > 0 then
 			out[id] = (out[id] or 0) + count
-			any = true
+			if MATS[id] then mats = true end
 		end
 	end
-	if not any then return end
-	Record(pending, out)
-	pending = nil
+	if not mats then return end
+	doneAt = GetTime()
+	local now = GetTime()
+	local item = pending and now - pending.at <= LOOT_WAIT and pending or nil
+	if not item and lastUsed and now - (lastUsedAt or 0) <= LOOT_WAIT then item = Item(lastUsed, now) end
+	pending, lastUsed = nil, nil
+	Record(item, out)
 end
 ns.On("LOOT_READY", ReadLoot)
 ns.On("LOOT_OPENED", ReadLoot)
+ns.On("LOOT_CLOSED", function() doneAt = nil end)
 
 ---------------------------------------------------------------------------
 -- /fde
