@@ -16,6 +16,7 @@ local BORDER_TEXTURE = "Interface\\Common\\WhiteIconFrame"
 local GLOW_ATLAS = "bags-glow-white"
 local GLOW_FALLBACK = "Interface\\Buttons\\UI-ActionButton-Border"
 local LOOT_ICON = "Interface\\Cursor\\Pickup" -- the loot hand cursor
+local LOCK_SIZE, JUNK_SIZE = 17, 16 -- (times the markScale option)
 local LOCK_ICON = "Interface\\AddOns\\FireBags\\Lock" -- Lock.tga
 local JUNK_ICON = "Interface\\AddOns\\FireBags\\Junk" -- Junk.tga (not a coin: FireAuction marks valuable items with one)
 
@@ -153,7 +154,7 @@ local function AddDecorations(b)
 	-- art), tinted bright blue.
 	lock:SetTexture(LOCK_ICON)
 	lock:SetVertexColor(0.35, 0.8, 1)
-	lock:SetSize(17, 17)
+	lock:SetSize(LOCK_SIZE, LOCK_SIZE)
 	lock:SetPoint("BOTTOMLEFT", 0, 0)
 	lock:Hide()
 	b.fbLock = lock
@@ -163,7 +164,7 @@ local function AddDecorations(b)
 	local junk = b:CreateTexture(nil, "OVERLAY", nil, 5)
 	junk:SetTexture(JUNK_ICON)
 	junk:SetVertexColor(1, 0.4, 0.3)
-	junk:SetSize(16, 16)
+	junk:SetSize(JUNK_SIZE, JUNK_SIZE)
 	junk:SetPoint("TOPLEFT", 0, 0)
 	junk:Hide()
 	b.fbJunk = junk
@@ -382,6 +383,12 @@ end
 
 local function ApplyVisual(b, v)
 	local mark = (b.fbBag and ns.Marks.IsLocked(b.fbBag, b.fbSlot)) or false
+	local scale = ns.db.markScale or 1
+	if b.fbMarkScale ~= scale then
+		b.fbMarkScale = scale
+		b.fbLock:SetSize(LOCK_SIZE * scale, LOCK_SIZE * scale)
+		b.fbJunk:SetSize(JUNK_SIZE * scale, JUNK_SIZE * scale)
+	end
 	if Unchanged(b, v, mark) then return end
 	v.version, v.search, v.mark, v.glowOption = visualVersion, searchText, mark, ns.db.newItemGlow
 	b.fbShown = v

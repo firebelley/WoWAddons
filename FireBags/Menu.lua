@@ -37,6 +37,7 @@ local ENTRIES = {
 		needs = "Turn on Group All Items by category first." },
 	{ head = "Windows" },
 	{ key = "locked", label = "Lock positions" },
+	{ key = "smoothScroll", label = "Smooth scrolling" },
 	{ key = "tooltipCounts", label = "Bag and bank counts in tooltips" },
 }
 

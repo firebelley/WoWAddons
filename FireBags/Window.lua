@@ -469,7 +469,54 @@ end
 
 -- Back to the top of the slots (a new list in them).
 function Window:ScrollToTop()
-	if self.fbScroll then self.fbScroll:SetVerticalScroll(0) end
+	local scroll = self.fbScroll
+	if not scroll then return end
+	scroll.fbTarget = nil
+	scroll:SetVerticalScroll(0)
+end
+
+-- Smooth wheel scrolling (option): each notch moves where the view is headed, and it
+-- glides there (a driver frame's OnUpdate, only while it's moving).
+local WHEEL_ROWS = 2   -- slot rows per notch
+local GLIDE = 16       -- how fast it closes in (higher: snappier)
+
+local function Glide(driver, elapsed)
+	local scroll = driver:GetParent()
+	local goal = scroll.fbTarget
+	if goal then goal = math.min(goal, scroll:GetVerticalScrollRange()) end
+	local now = scroll:GetVerticalScroll()
+	if not goal or math.abs(goal - now) < 0.5 then
+		if goal then scroll:SetVerticalScroll(goal) end
+		scroll.fbTarget = nil
+		driver:SetScript("OnUpdate", nil)
+		return
+	end
+	scroll:SetVerticalScroll(now + (goal - now) * (1 - math.exp(-GLIDE * elapsed)))
+end
+
+local function SmoothWheel(scroll)
+	local driver = CreateFrame("Frame", nil, scroll)
+	scroll:SetScript("OnMouseWheel", function(self, delta)
+		local range = self:GetVerticalScrollRange()
+		if range <= 0 then return end
+		local from = self.fbTarget or self:GetVerticalScroll()
+		local to = math.max(0, math.min(range, from - delta * WHEEL_ROWS * (SLOT + (ns.db.slotSpacing or SPACING))))
+		if ns.db.smoothScroll then
+			self.fbTarget = to
+			driver:SetScript("OnUpdate", Glide)
+		else
+			self.fbTarget = nil
+			self:SetVerticalScroll(to)
+		end
+	end)
+	-- Grabbing the scrollbar stops a glide.
+	local bar = scroll.ScrollBar
+	if bar then
+		bar:HookScript("OnMouseDown", function() scroll.fbTarget = nil end)
+		for _, b in ipairs({ bar.ScrollUpButton, bar.ScrollDownButton }) do
+			if b then b:HookScript("OnClick", function() scroll.fbTarget = nil end) end
+		end
+	end
 end
 
 -- Lay the window out again (and time it, while /fbags profile runs).
@@ -605,6 +652,7 @@ function ns.CreateWindow(opts)
 	local content = CreateFrame("Frame", nil, scroll)
 	content:SetSize(1, 1)
 	scroll:SetScrollChild(content)
+	SmoothWheel(scroll)
 	f.fbScroll, f.fbContent = scroll, content
 
 	f.messageText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")

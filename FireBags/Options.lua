@@ -203,8 +203,11 @@ local function Build()
 	local function Rows(v) return ("%d rows"):format(v) end
 	Slider("bagRows", "Bag height", "How many rows of slots the bag window shows. More scroll.", 4, 20, 1, Rows, RefreshWindows)
 	Slider("bankRows", "Bank height", "How many rows of slots the bank window shows. More scroll.", 4, 20, 1, Rows, RefreshWindows)
+	Slider("markScale", "Lock and junk icons", "How big the lock and junk icons on items are.", 0.5, 2, 0.05,
+		function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end, function() FireBags.UpdateButtons() end)
 	EndSliders()
 	Checkbox("locked", "Lock window positions", "Stop the windows from being dragged by accident.")
+	Checkbox("smoothScroll", "Smooth scrolling", "The mouse wheel glides the slots instead of jumping.")
 	Choice("background", "Background:", "What's behind the slots.", {
 		{ value = "default", label = "Default" },
 		{ value = "rock", label = "Rock" },

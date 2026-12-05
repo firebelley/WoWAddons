@@ -175,7 +175,8 @@ end
 -- All Items, grouped (option): the normal bags' slots under General (with
 -- every empty slot), each category shown there, then Junk; special bags and
 -- the keyring keep their own sections, after. Option collapseFree: General's
--- empty slots are one tile at its end instead, with how many (FreeTile).
+-- empty slots are one tile at its end instead, with how many (FreeTile); so
+-- are each special bag's (soul bag, reagent bag...).
 -- slotCat: ["bag:slot"] = the item's category (false: can't be read now;
 -- nil: empty). While held, every slot stays in the section it was in (and a
 -- slot just emptied stays, empty).
@@ -239,8 +240,35 @@ local function Group(window, sections, where, slotCat, hold, cached)
 			end
 		end
 	end
+	if #free > 0 then byId[GENERAL].addButton = FreeTile(window, GENERAL, free, cached, GENERAL) end
+
+	-- Special bags: their items, then their empty slots as a tile.
+	if collapse then
+		for i, s in ipairs(others) do
+			if s.family ~= 0 and s.key ~= "keyring" then
+				local slots, empty = {}, {}
+				for _, entry in ipairs(s.bags) do
+					for slot = 1, entry.numSlots do
+						local key = entry.bag .. ":" .. slot
+						if slotCat[key] == nil and not (wasShown and wasShown[key]) then
+							empty[#empty + 1] = { entry.bag, slot }
+						else
+							slots[#slots + 1] = { entry.bag, slot }
+							shown[key] = true
+						end
+					end
+				end
+				if #empty > 0 then
+					local copy = {}
+					for k, v in pairs(s) do copy[k] = v end
+					copy.slots = slots
+					copy.addButton = FreeTile(window, s.key, empty, cached)
+					others[i] = copy
+				end
+			end
+		end
+	end
 	window.fbGroupKeys, window.fbGroupShown = assigned, shown
-	if #free > 0 then byId[GENERAL].addButton = FreeTile(window, free, cached) end
 
 	local result = { byId[GENERAL] }
 	for _, c in ipairs(ns.db.categories) do
@@ -728,10 +756,12 @@ function PinAddButton(window)
 end
 
 -- The grouped All Items' empty slots, as one tile with how many: drop an
--- item on it to put it in the first of them. free: { {bag, slot}, ... };
--- cached: the bank snapshot (nothing to drop into).
-function FreeTile(window, free, cached)
-	local b = window.fbFreeTile
+-- item on it to put it in the first of them. One per section (key: General,
+-- or a special bag's). free: { {bag, slot}, ... }; cached: the bank snapshot
+-- (nothing to drop into); dropId: the category a dropped item goes in, if any.
+function FreeTile(window, key, free, cached, dropId)
+	window.fbFreeTiles = window.fbFreeTiles or {}
+	local b = window.fbFreeTiles[key]
 	if not b then
 		b = Tile(window)
 		-- A faded bag (as on empty slots), the count where a stack's goes.
@@ -750,7 +780,7 @@ function FreeTile(window, free, cached)
 			for _, s in ipairs(self.free) do
 				if not API.GetSlotInfo(s[1], s[2]) then
 					API.Pickup(s[1], s[2])
-					ns.SafeCall(Cat.DroppedInto, GENERAL, window.catWhere, s[1], s[2])
+					if self.dropId then ns.SafeCall(Cat.DroppedInto, self.dropId, window.catWhere, s[1], s[2]) end
 					return
 				end
 			end
@@ -764,9 +794,9 @@ function FreeTile(window, free, cached)
 			GameTooltip:Show()
 		end)
 		b:HookScript("OnLeave", GameTooltip_Hide)
-		window.fbFreeTile = b
+		window.fbFreeTiles[key] = b
 	end
-	b.free, b.cached = free, cached
+	b.free, b.cached, b.dropId = free, cached, dropId
 	b.label:SetText(#free)
 	return b
 end
