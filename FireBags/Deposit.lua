@@ -120,6 +120,42 @@ function Deposit.Start()
 end
 
 ---------------------------------------------------------------------------
+-- One item over (Categories.lua: dropped on the other window's list): the
+-- item on the cursor, picked up from bag, slot, into the bank (toBank) or
+-- your bags - onto a stack of it with room for it all, else an empty slot,
+-- in a plain bag. False if there's no room.
+---------------------------------------------------------------------------
+local issecret = issecretvalue or function() return false end
+
+function Deposit.Place(bag, slot, toBank)
+	local info = API.GetSlotInfo(bag, slot)
+	if not info or issecret(info.itemID) then return false end
+	local id, count = info.itemID, info.stackCount or 1
+	local maxStack = select(8, API.GetItemInfo(info.hyperlink or id)) or 1
+	local stack, empty
+	for _, b in ipairs(toBank and ns.GetBankBagIDs() or ns.GetInventoryBagIDs()) do
+		local size = API.GetNumSlots(b)
+		local _, family = API.GetFreeSlots(b)
+		if size > 0 and (family or 0) == 0 then
+			for s = 1, size do
+				local there = API.GetSlotInfo(b, s)
+				if not there then
+					empty = empty or { b, s }
+				elseif not stack and not issecret(there.itemID) and there.itemID == id and not there.isLocked
+					and (there.stackCount or 1) + count <= maxStack then
+					stack = { b, s }
+				end
+			end
+		end
+	end
+	local target = stack or empty
+	if not target then return false end
+	API.Pickup(target[1], target[2])
+	if CursorHasItem() then ClearCursor() end
+	return true
+end
+
+---------------------------------------------------------------------------
 -- The tab (shown at a banker; greyed out when there's nothing to move)
 ---------------------------------------------------------------------------
 local tab = ns.bank:AddTab({

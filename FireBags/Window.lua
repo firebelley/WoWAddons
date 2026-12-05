@@ -312,6 +312,7 @@ function Window:Header(i)
 	-- (Nothing in it: a line saying so, a slot high.)
 	h.hint = h:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	h.hint:SetPoint("LEFT", h, "TOPLEFT", 4, -SECTION_TITLE - SLOT / 2)
+	h.fbWindow = self
 	ns.Categories.SetupHeader(h)
 	self.headers[i] = h
 	return h

@@ -23,8 +23,16 @@ local function RefreshWindows()
 end
 
 local function Build()
-	local panel = CreateFrame("Frame")
-	panel:Hide()
+	local outer = CreateFrame("Frame")
+	outer:Hide()
+	-- Taller than the settings window: the page scrolls.
+	local scroll = CreateFrame("ScrollFrame", nil, outer, "UIPanelScrollFrameTemplate")
+	scroll:SetPoint("TOPLEFT", 0, -4)
+	scroll:SetPoint("BOTTOMRIGHT", -28, 4)
+	local panel = CreateFrame("Frame", nil, scroll)
+	panel:SetSize(1, 1)
+	scroll:SetScrollChild(panel)
+	scroll:SetScript("OnSizeChanged", function(_, w) panel:SetWidth(w) end)
 	local refreshers = {} -- re-read the settings into the widgets each time the page opens
 	local y = -16         -- next free spot, top to bottom
 
@@ -138,7 +146,8 @@ local function Build()
 		s:SetMinMaxValues(min, max)
 		s:SetValueStep(step)
 		if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
-		s:EnableMouseWheel(true)
+		-- (No mouse wheel: scrolling the page past a slider would change it.)
+		s:EnableMouseWheel(false)
 
 		local name = s:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
 		name:SetPoint("BOTTOMLEFT", s, "TOPLEFT", 0, 2)
@@ -153,9 +162,6 @@ local function Build()
 			if loading or ns.db[key] == v then return end
 			ns.db[key] = v
 			if onChange then ns.SafeCall(onChange) end
-		end)
-		s:SetScript("OnMouseWheel", function(self, delta)
-			self:SetValue(math.max(min, math.min(max, self:GetValue() + delta * step)))
 		end)
 		Tooltip(s, label, tooltip)
 		refreshers[#refreshers + 1] = function()
@@ -237,11 +243,12 @@ local function Build()
 		"Extra crafts if you bought vendor reagents (thread, dye...), in gold: [1+3+2]. Hover a recipe for what "
 			.. "to buy. Reopen the profession window to apply.")
 
-	panel:SetScript("OnShow", function()
+	panel:SetHeight(-y + 16)
+	outer:SetScript("OnShow", function()
 		for _, fn in ipairs(refreshers) do ns.SafeCall(fn) end
 	end)
 
-	category = Settings.RegisterCanvasLayoutCategory(panel, "FireBags")
+	category = Settings.RegisterCanvasLayoutCategory(outer, "FireBags")
 	if ns.BuildCategoryOptions then ns.SafeCall(ns.BuildCategoryOptions, category) end -- (its own page, below this one)
 	Settings.RegisterAddOnCategory(category)
 end

@@ -12,6 +12,9 @@
 -- Clicking one shows only its items, packed together. Dropping an item on
 -- one puts it there; on All Items, takes it out of everything (unpinned, not
 -- junk, in no category). Items in no category are "General" (not listed).
+-- Dropped on the other window's list at a banker, it moves there too (bags
+-- to bank and back). While an item is held, its usual category (by type) is
+-- listed even when empty, to put it back.
 --
 -- While the mouse is over the window or an item is on the cursor, a list
 -- keeps the slots it showed (an item used up or moved doesn't make the rest
@@ -430,17 +433,39 @@ end
 -- its own. held: what's on the cursor ({ itemID, link, bag, slot }); dropped:
 -- what just left it (this frame).
 local held, dropped, droppedAt
+
+-- The usual category (by item type) of the item on the cursor: listed while
+-- it's held even when empty, so an item dragged elsewhere can be put back.
+local heldHome
+local function UpdateHeldHome()
+	local home
+	if held and not ns.IsSorting() and select(3, API.GetItemInfo(held[1])) ~= 0 then
+		home = Cat.RuleOf(held[1])
+		if home == GENERAL or not Cat.Find(home) then home = nil end
+	end
+	if home == heldHome then return end
+	heldHome = home
+	-- (Only windows whose list it changes.)
+	for _, w in ipairs(ns.windows or {}) do
+		if w:IsShown() and w.catWhere and Cat.Enabled(w.catWhere)
+			and (w.fbHomeOnly or (home and not (w.fbListed and w.fbListed[home]))) then
+			w:RequestRefresh()
+		end
+	end
+end
+
 ns.On("CURSOR_CHANGED", function()
 	local kind, id, link = GetCursorInfo()
 	if kind ~= "item" or not id then
 		if held then dropped, droppedAt = held, GetTime() end
 		held = nil
-		return
+	else
+		local bag, slot
+		local loc = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
+		if loc and loc.IsBagAndSlot and loc:IsBagAndSlot() then bag, slot = loc:GetBagAndSlot() end
+		held = { id, link, bag, slot }
 	end
-	local bag, slot
-	local loc = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
-	if loc and loc.IsBagAndSlot and loc:IsBagAndSlot() then bag, slot = loc:GetBagAndSlot() end
-	held = { id, link, bag, slot }
+	UpdateHeldHome()
 end)
 
 -- target: the section's category id (General, Junk...); where: the window's
@@ -468,15 +493,29 @@ function Cat.DroppedOn(button)
 	if button.fbDropId then ns.SafeCall(Cat.DroppedInto, button.fbDropId, button.fbWhere, button.fbBag, button.fbSlot) end
 end
 
--- The item on the cursor, put there; it goes back to its slot.
-function Cat.Drop(target)
+-- The item on the cursor, put there; it goes back to its slot - or, dropped
+-- on the other window's list at a banker (bags to bank, bank to bags), over
+-- to that side. window: the one it was dropped on.
+function Cat.Drop(target, window)
 	local kind, itemID, link = GetCursorInfo()
 	if kind ~= "item" or not itemID then return false end
 	local bag, slot
 	local loc = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
 	if loc and loc.IsBagAndSlot and loc:IsBagAndSlot() then bag, slot = loc:GetBagAndSlot() end
-	ClearCursor()
-	Cat.Put(itemID, target, link, bag, slot)
+	local toBank
+	if bag and window and ns.atBank then
+		if window.catWhere == "bank" and ns.IsInventoryBag(bag) then
+			toBank = true
+		elseif window.catWhere == "bags" and ns.IsBankBag(bag) then
+			toBank = false
+		end
+	end
+	if toBank == nil then ClearCursor() end
+	Cat.Put(itemID, target, link, bag, slot) -- (before it moves: gear is marked where it is)
+	if toBank ~= nil and CursorHasItem() and not ns.Deposit.Place(bag, slot, toBank) then
+		ClearCursor()
+		UIErrorsFrame:AddMessage(toBank and "Your bank is full." or "Your bags are full.", 1, 0.1, 0.1)
+	end
 	return true
 end
 
@@ -554,7 +593,7 @@ local function Row(bar, i)
 
 	local function Drop(self)
 		if CursorHasItem() then
-			ns.SafeCall(Cat.Drop, self.id)
+			ns.SafeCall(Cat.Drop, self.id, bar:GetParent())
 			return true
 		end
 	end
@@ -649,13 +688,19 @@ function UpdateSidebar(window, where, counts, icons, hold)
 	local ids = { ALL, PINNED }
 	if (counts[RECENT] or 0) > 0 then ids[#ids + 1] = RECENT end
 	local firstCategory = #ids + 1
+	local homeOnly = false -- (listed only for the item on the cursor)
 	for _, c in ipairs(ns.db.categories) do
-		if c[where] and ((counts[c.id] or 0) > 0 or c.always) then ids[#ids + 1] = c.id end
+		if c[where] then
+			local has = (counts[c.id] or 0) > 0 or c.always
+			if has or c.id == heldHome then ids[#ids + 1] = c.id end
+			if not has and c.id == heldHome then homeOnly = true end
+		end
 	end
 	if (counts[JUNK] or 0) > 0 then ids[#ids + 1] = JUNK end
 
 	local listed = {}
 	for _, id in ipairs(ids) do listed[id] = true end
+	window.fbListed, window.fbHomeOnly = listed, homeOnly
 	-- (Held: what's being looked at stays listed, even at 0.)
 	local filter = window.fbFilter
 	if hold and filter and not listed[filter] and (filter == RECENT or filter == JUNK or Cat.Find(filter)) then
@@ -738,7 +783,7 @@ function PinAddButton(window)
 	plus:SetPoint("CENTER")
 	plus:SetAlpha(0.8)
 	local function Drop()
-		if CursorHasItem() then ns.SafeCall(Cat.Drop, PINNED) end
+		if CursorHasItem() then ns.SafeCall(Cat.Drop, PINNED, window) end
 	end
 	b:SetScript("OnClick", Drop)
 	b:SetScript("OnReceiveDrag", Drop)
@@ -819,7 +864,7 @@ function Cat.SetupHeader(h)
 	hl:SetHeight(18)
 	hl:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.08)
 	local function Drop(self)
-		if self.dropId and CursorHasItem() then ns.SafeCall(Cat.Drop, self.dropId) end
+		if self.dropId and CursorHasItem() then ns.SafeCall(Cat.Drop, self.dropId, self.fbWindow) end
 	end
 	h:SetScript("OnClick", Drop)
 	h:SetScript("OnReceiveDrag", Drop)

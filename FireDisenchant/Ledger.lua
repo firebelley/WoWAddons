@@ -86,16 +86,20 @@ end
 ---------------------------------------------------------------------------
 -- Totals since a time: { bought, spent, opened, cost, mats = { [itemID] =
 -- count }, value, heldN, heldCost }. value: the materials at market price
--- now, after the cut (materials without a price add nothing).
+-- now, after the cut (materials without a price add nothing). heldN: gear
+-- bought since then not disenchanted yet (all of it for since 0).
 ---------------------------------------------------------------------------
 function Ledger.Summary(since)
 	local s = { bought = 0, spent = 0, opened = 0, cost = 0, mats = {}, value = 0, heldN = 0, heldCost = 0, unpriced = {} }
 	local db = DB()
 	if not db then return s end
+	local boughtIn = {} -- itemID -> how many bought since
 	for _, line in ipairs(db.buys) do
-		local t, _, price = line:match("^(%d+) (%d+) (%d+)")
+		local t, id, price = line:match("^(%d+) (%d+) (%d+)")
 		if t and tonumber(t) >= since then
 			s.bought, s.spent = s.bought + 1, s.spent + tonumber(price)
+			id = tonumber(id)
+			boughtIn[id] = (boughtIn[id] or 0) + 1
 		end
 	end
 	for _, line in ipairs(db.flips) do
@@ -113,8 +117,12 @@ function Ledger.Summary(since)
 		local market = FireAuction.Price(id)
 		if market then s.value = s.value + market * count * cut else s.unpriced[id] = true end
 	end
-	for _, h in pairs(db.held) do
-		s.heldN, s.heldCost = s.heldN + h[1], s.heldCost + h[2]
+	-- Left to disenchant: of what's held, only as many as were bought since.
+	for id, h in pairs(db.held) do
+		local n = since > 0 and math.min(h[1], boughtIn[id] or 0) or h[1]
+		if n > 0 then
+			s.heldN, s.heldCost = s.heldN + n, s.heldCost + h[2] / h[1] * n
+		end
 	end
 	return s
 end
