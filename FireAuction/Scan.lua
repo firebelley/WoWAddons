@@ -161,6 +161,10 @@ local function ReadOne(i, prices, bidOnly, groups, names, random)
 			if own and AH.GetReplicateItemLink then
 				local okLink, link = pcall(AH.GetReplicateItemLink, i)
 				p.lk = okLink and ns.Data.ItemStringOf(link) or nil
+				-- (A few kept for good: how Forever's links carry the suffix.)
+				local samples = ns.db.suffixSamples or {}
+				ns.db.suffixSamples = samples
+				if p.lk and #samples < 5 then samples[#samples + 1] = (name or "?") .. " " .. p.lk end
 			end
 		elseif unit < p.low then
 			p.low = unit

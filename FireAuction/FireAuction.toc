@@ -5,6 +5,7 @@
 ## Author: Firebelley
 ## Version: 0.2.0
 ## SavedVariables: FireAuctionDB
+## SavedVariablesPerCharacter: FireAuctionCharDB
 
 Init.lua
 Data.lua

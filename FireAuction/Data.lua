@@ -10,7 +10,8 @@
 --   s  = when that scan was (time())
 --   nm = name
 --   lk = (suffixes only, see "Random-suffix items" below) the item string
---        of a listing of it, for its tooltip and link
+--        of a listing of it, for its tooltip and link - this session only
+--        (not saved: Data.PackForSave)
 --   d  = { [day] = price } - one price per day: the average of that day's
 --        scans' market prices (days saved before market prices: the lowest
 --        buyouts), yours and your guild's
@@ -20,7 +21,8 @@
 --        the same scans (days from before it was kept have none)
 --   dr = { [day] = "low,high,listed low,listed high" } - the day's range: the
 --        lowest and highest market price of its scans, and the fewest and
---        most listed (days from before it was kept have none)
+--        most listed (days from before it was kept have none); saved packed
+--        as drp (see "Day ranges")
 --   (td, n = the latest scan's day and its scans: how dn used to be kept)
 --   l  = the latest scan's listings: "n,buyout,stack,bid;..." where n is how
 --        many identical auctions there were (bid only for bid-only ones)
@@ -307,10 +309,51 @@ function Data.SetDay(rec, day, price, scans, listed)
 	end
 end
 
+---------------------------------------------------------------------------
+-- Day ranges (rec.dr = { [day] = "low,high,fewest,most" }) are saved packed,
+-- one string per item (rec.drp = "day:low,high,fewest,most;..."), and
+-- unpacked when first needed: the game reads a saved file as Lua, which
+-- holds at most 2^18 different strings and numbers - past that it loads
+-- nothing at all, and the addon starts empty. A string per item per day
+-- (nearly all different) passed it on 2026-12-05.
+---------------------------------------------------------------------------
+local function Ranges(rec)
+	local packed = rec.drp
+	if packed then
+		local dr = rec.dr or {}
+		for day, v in packed:gmatch("(%d+):([^;]*)") do
+			day = tonumber(day)
+			-- (Days pruned while it was packed are left out.)
+			if dr[day] == nil and rec.d and rec.d[day] then dr[day] = v end
+		end
+		rec.dr, rec.drp = next(dr) and dr or nil, nil
+	end
+	return rec.dr
+end
+
+-- Packs every item's ranges, and drops what's only kept for the session
+-- (a suffix's item string, rec.lk): just before the game saves.
+function Data.PackForSave()
+	for _, realm in pairs(ns.db and ns.db.realms or {}) do
+		for _, rec in pairs(realm.items or {}) do
+			local dr = rec.dr
+			if dr then
+				local parts = {}
+				for day, v in pairs(dr) do parts[#parts + 1] = day .. ":" .. v end
+				rec.drp = #parts > 0 and table.concat(parts, ";") or nil
+				rec.dr = nil
+			end
+			rec.lk = nil
+		end
+	end
+end
+ns.On("PLAYER_LOGOUT", function() Data.PackForSave() end)
+
 -- The day's range: lowest and highest market price, fewest and most listed
 -- (listed ones nil when not known); nil without one.
 function Data.Range(rec, day)
-	local s = rec.dr and rec.dr[day]
+	local dr = Ranges(rec)
+	local s = dr and dr[day]
 	if not s then return nil end
 	local pl, ph, ql, qh = s:match("^(%d+),(%d+),(%d*),(%d*)$")
 	if not pl then return nil end
@@ -324,7 +367,7 @@ function Data.MergeRange(rec, day, pl, ph, ql, qh)
 	local function High(a, b) if a and b then return math.max(a, b) end return a or b end
 	pl, ph, ql, qh = Low(opl, pl), High(oph, ph), Low(oql, ql), High(oqh, qh)
 	if not (pl and ph) then return end
-	rec.dr = rec.dr or {}
+	rec.dr = Ranges(rec) or {}
 	rec.dr[day] = ("%.0f,%.0f,%s,%s"):format(pl, ph, ql and ("%.0f"):format(ql) or "", qh and ("%.0f"):format(qh) or "")
 end
 
@@ -347,6 +390,7 @@ end
 
 -- Sets the day's range outright (nil low/high: none).
 function Data.SetRange(rec, day, pl, ph, ql, qh)
+	Ranges(rec)
 	if not (pl and ph) then
 		if rec.dr then
 			rec.dr[day] = nil
@@ -360,6 +404,7 @@ end
 
 -- Forgets the item's prices for the day (not Volume's ds: that's yours alone).
 function Data.ClearDay(rec, day)
+	Ranges(rec)
 	rec.d[day] = nil
 	for _, k in ipairs({ "dn", "dq", "dr" }) do
 		local t = rec[k]

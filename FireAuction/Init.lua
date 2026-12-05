@@ -191,8 +191,38 @@ end
 ---------------------------------------------------------------------------
 -- Saved settings
 ---------------------------------------------------------------------------
+-- The game loads nothing at all from a saved file it can't read (one too
+-- big: Data.lua "Day ranges"), and the addon would start empty and save
+-- that over it. FireAuctionCharDB (saved per character, in its own file)
+-- notes that there were prices, so that's caught and told loudly at login,
+-- while the game's FireAuction.lua.bak still has the last good copy.
+local function CheckLoaded()
+	local note = FireAuctionCharDB
+	if FireAuctionDB ~= nil or not (type(note) == "table" and (note.items or 0) > 0) then return end
+	local msg = "your saved prices didn't load - the game couldn't read FireAuction's saved file."
+		.. " Before you /reload or log out, copy WTF\\Account\\<account>\\SavedVariables\\FireAuction.lua.bak"
+		.. " somewhere safe: it's the last good copy, and the game replaces it when it next saves."
+	ns.Print("|cffff4040" .. msg .. "|r")
+	C_Timer.After(8, function()
+		ns.Print("|cffff4040saved prices didn't load - see the message above before you /reload or log out.|r")
+		if RaidNotice_AddMessage and RaidWarningFrame then
+			RaidNotice_AddMessage(RaidWarningFrame, "FireAuction: saved prices didn't load - see chat", { r = 1, g = 0.25, b = 0.25 })
+		end
+	end)
+end
+
+ns.On("PLAYER_LOGOUT", function()
+	local n = 0
+	for _, realm in pairs(ns.db and ns.db.realms or {}) do
+		for _ in pairs(realm.items or {}) do n = n + 1 end
+	end
+	FireAuctionCharDB = FireAuctionCharDB or {}
+	FireAuctionCharDB.items = n
+end)
+
 ns.On("ADDON_LOADED", function(name)
 	if name ~= ADDON then return end
+	ns.SafeCall(CheckLoaded)
 	FireAuctionDB = FireAuctionDB or {}
 	local db = FireAuctionDB
 	-- "Leave one at the seed price" became "leave N under Up to": off stays off.
