@@ -665,9 +665,12 @@ function IB.AcquireLive(window, bag, slot, tag)
 	b.fbUpdate = UpdateLive
 	AddDecorations(b)
 
-	-- Hovering a new item marks it as seen.
+	-- Hovering a new item marks it as seen (not while the bags show Recent:
+	-- they're seen on leaving it, Categories.lua).
 	b:HookScript("OnEnter", function(self)
 		RefreshTargetCursor(self)
+		local w = ns.inventory
+		if w and w.fbFilter == ns.Categories.RECENT and ns.IsInventoryBag(self.fbBag) then return end
 		if ns.NewItems.IsNew(self.fbBag, self.fbSlot) then
 			ns.NewItems.Clear(self.fbBag, self.fbSlot)
 			SetGlow(self, false)
@@ -685,6 +688,7 @@ function IB.AcquireLive(window, bag, slot, tag)
 		end
 	end
 	b:HookScript("OnClick", function(self, button)
+		ns.Categories.DroppedOn(self)
 		if CursorHasItem() then
 			picked = { self.fbBag, self.fbSlot }
 			UpdateCatchers()
@@ -692,6 +696,7 @@ function IB.AcquireLive(window, bag, slot, tag)
 			AltClick(self, button)
 		end
 	end)
+	b:HookScript("OnReceiveDrag", function(self) ns.Categories.DroppedOn(self) end)
 	b:HookScript("OnDragStart", function(self)
 		if CursorHasItem() then
 			picked = { self.fbBag, self.fbSlot }

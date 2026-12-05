@@ -5,9 +5,11 @@
 -- below, by SPECIAL). Each section (main bags, quiver,
 -- soul bag, herb bag, reagent bag, each bank tab...) is sorted within itself,
 -- with these rules for special bags:
---   * Items already in a special bag never leave it.
+--   * Items already in a special bag never leave it - but junk (grey, or
+--     marked as junk) goes back to your main bags, if there's room.
 --   * Items in your main bags that the special bag accepts top up matching
---     partial stacks in it, then fill its empty slots, rarest first.
+--     partial stacks in it, then fill its empty slots, rarest first (never
+--     junk: it stays with the rest of your junk).
 --   * When a special bag is full, it's only sorted within itself.
 -- Locked items (Marks.lua) stay put.
 --
@@ -305,6 +307,28 @@ local function StackWithin(group)
 	return moved
 end
 
+-- Grey, or marked as junk (Marks.lua; gear: that piece, MarkedGear).
+local function IsJunk(r)
+	return r.quality == 0 or r.forSale or ns.Marks.IsForSale(r.id)
+end
+
+-- Junk in a special bag: out to the main bags' last empty slot (where junk
+-- goes), one at a time.
+local function EmptyJunk(main, special)
+	local from
+	for si, s in ipairs(special.items) do
+		if s and IsJunk(s) then from = si break end
+	end
+	if not from then return false end
+	for mi = #main.items, 1, -1 do
+		if not main.items[mi] then
+			Move(special.slots[from], main.slots[mi])
+			return true
+		end
+	end
+	return false
+end
+
 -- Move items from the main bags into a special bag that accepts them. Only
 -- ever moves items in, and only into space that's already there.
 local function FillSpecialBag(state, main, special)
@@ -312,7 +336,7 @@ local function FillSpecialBag(state, main, special)
 	for si, s in ipairs(special.items) do
 		if s and s.maxStack and s.count < s.maxStack then
 			for mi, m in ipairs(main.items) do
-				if m and m.link == s.link and not state.failed[m.link] then
+				if m and m.link == s.link and not IsJunk(m) and not state.failed[m.link] then
 					state:Track(main.slots[mi], m)
 					Move(main.slots[mi], special.slots[si])
 					return true
@@ -330,7 +354,8 @@ local function FillSpecialBag(state, main, special)
 
 	local best, bestIndex
 	for mi, m in ipairs(main.items) do
-		if m and Accepts(special, m) and not state.failed[m.link] and (not best or CompareRarity(m, best)) then
+		if m and Accepts(special, m) and not IsJunk(m) and not state.failed[m.link]
+			and (not best or CompareRarity(m, best)) then
 			best, bestIndex = m, mi
 		end
 	end
@@ -347,8 +372,7 @@ local function Layout(items, n)
 	local keep, junk = {}, {}
 	for _, r in ipairs(items) do
 		if r then
-			local isJunk = r.quality == 0 or r.forSale or ns.Marks.IsForSale(r.id) -- (grey, or marked as junk)
-			table.insert(isJunk and junk or keep, r)
+			table.insert(IsJunk(r) and junk or keep, r)
 		end
 	end
 	table.sort(keep, Compare)
@@ -584,6 +608,9 @@ local function Step(state)
 		if group.key == "main" then main = group end
 	end
 	if main then
+		for _, group in ipairs(groups) do
+			if group ~= main and group.family ~= 0 and EmptyJunk(main, group) then return "moved" end
+		end
 		for _, group in ipairs(groups) do
 			if group ~= main and group.family ~= 0 and not state.refusedBy[group.key]
 				and FillSpecialBag(state, main, group) then

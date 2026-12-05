@@ -267,6 +267,7 @@ end
 -- where: "bags" or "bank"; itemAt(bag, slot) as Cat.LiveItem; cached: a
 -- bank snapshot.
 function Cat.View(window, sections, where, itemAt, cached)
+	window.fbByContent = nil -- (set below if where slots show depends on their items)
 	if not Cat.Enabled(where) then
 		Cat.HideSidebar(window)
 		return sections
@@ -333,6 +334,7 @@ function Cat.View(window, sections, where, itemAt, cached)
 		else
 			window.fbGroupKeys = nil
 		end
+		window.fbByContent = grouping or #pins > 0
 		if #pins == 0 then return body end
 		local result = { {
 			key = "pinned", title = "Pinned", family = 0, plain = true, countOnly = true, dropId = PINNED,
@@ -345,6 +347,7 @@ function Cat.View(window, sections, where, itemAt, cached)
 	end
 
 	window.fbPinKeys = nil
+	window.fbByContent = true
 	if window.fbViewFilter ~= filter then window.fbViewKeys = nil end
 	matched = Keep(matched, window.fbViewKeys, hold)
 	window.fbViewKeys, window.fbViewFilter = Keys(matched), filter
@@ -392,6 +395,49 @@ function Cat.Put(itemID, target, link, bag, slot)
 		items[itemID] = own
 	end
 	Cat.Changed()
+end
+
+-- Dropped in a slot of the grouped All Items (an empty slot under General,
+-- say): it goes in that section's category too, else it'd just go back to
+-- its own. held: what's on the cursor ({ itemID, link, bag, slot }); dropped:
+-- what just left it (this frame).
+local held, dropped, droppedAt
+ns.On("CURSOR_CHANGED", function()
+	local kind, id, link = GetCursorInfo()
+	if kind ~= "item" or not id then
+		if held then dropped, droppedAt = held, GetTime() end
+		held = nil
+		return
+	end
+	local bag, slot
+	local loc = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
+	if loc and loc.IsBagAndSlot and loc:IsBagAndSlot() then bag, slot = loc:GetBagAndSlot() end
+	held = { id, link, bag, slot }
+end)
+
+-- target: the section's category id (General, Junk...); where: the window's
+-- "bags"/"bank"; toBag, toSlot: the slot it was dropped in.
+function Cat.DroppedInto(target, where, toBag, toSlot)
+	if not target or target == PINNED or not where then return end
+	local item = held
+	if item then
+		local kind, id = GetCursorInfo()
+		if kind == "item" and id == item[1] then return end -- (still on the cursor)
+	elseif dropped and droppedAt == GetTime() then
+		item = dropped
+	else
+		return
+	end
+	held, dropped = nil, nil
+	local id, link, bag, slot = item[1], item[2], item[3], item[4]
+	if not bag or (bag == toBag and slot == toSlot) then return end
+	if select(3, API.GetItemInfo(id)) == 0 then return end -- (grey: always junk)
+	local now = ns.Marks.IsForSale(id, bag, slot) and JUNK or Cat.Of(id, where, bag, slot)
+	if now ~= target then Cat.Put(id, target, link, bag, slot) end
+end
+
+function Cat.DroppedOn(button)
+	if button.fbDropId then ns.SafeCall(Cat.DroppedInto, button.fbDropId, button.fbWhere, button.fbBag, button.fbSlot) end
 end
 
 -- The item on the cursor, put there; it goes back to its slot.
@@ -488,6 +534,8 @@ local function Row(bar, i)
 	r:SetScript("OnClick", function(self)
 		if Drop(self) then return end
 		local window = bar:GetParent()
+		-- Leaving Recent: what was new has been seen.
+		if window.fbFilter == RECENT and self.id ~= RECENT then ns.NewItems.ClearAll() end
 		window.fbFilter = self.id ~= ALL and self.id or nil
 		Cat.Release(window)
 		window:ScrollToTop()
@@ -702,6 +750,7 @@ function FreeTile(window, free, cached)
 			for _, s in ipairs(self.free) do
 				if not API.GetSlotInfo(s[1], s[2]) then
 					API.Pickup(s[1], s[2])
+					ns.SafeCall(Cat.DroppedInto, GENERAL, window.catWhere, s[1], s[2])
 					return
 				end
 			end

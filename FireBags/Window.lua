@@ -384,6 +384,8 @@ function Window:LayoutSections(sections, acquire)
 			end
 			local function Place(bag, slot)
 				local b = acquire(bag, slot, section)
+				-- (An item dropped in this slot goes in this section's category.)
+				b.fbDropId, b.fbWhere = section.dropId, self.catWhere
 				Spot(b)
 				if b.fbTint ~= tint then
 					b:fbSetTint(tint[1], tint[2], tint[3])
@@ -480,6 +482,10 @@ end
 -- Refresh of visible buttons (locks, cooldowns) without relayout.
 function Window:UpdateButtons()
 	if not self:IsShown() then return end
+	-- A categories view (Categories.lua: fbByContent) puts slots where their
+	-- items belong: mid-sort it'd show items in the wrong place, so it stays
+	-- as it was till the sort is over, then is redone at once.
+	if self.fbByContent and ns.IsSorting() then return end
 	local started = ns.timings and debugprofilestop()
 	for b in pairs(self.shownButtons) do b:fbUpdate() end
 	if started then ns.Timed("slots " .. self.opts.key, started) end
