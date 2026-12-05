@@ -241,6 +241,7 @@ ns.On("ADDON_LOADED", function(name)
 	ns.db = db
 	local moved = ns.MergeBlankRealm and ns.MergeBlankRealm(db)
 	if moved and moved > 0 then ns.Print("prices and sales saved without a realm name were put back under " .. db.realmName .. ".") end
+	ns.SafeCall(ns.Data.DropMixedRecords)
 end)
 
 -- Prices per auction house: your faction's ("Realm - Horde") and the neutral

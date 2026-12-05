@@ -204,8 +204,26 @@ function Data.SetTooltip(tooltip, key, rec)
 	end
 end
 
--- The item has suffixes: its mixed record goes, from every auction house
--- (with any alert on it: it could never be seen or go off again).
+-- An item with suffixes has no record of its own, in any auction house (nor
+-- an alert: it could never be seen or go off again). Returns true if an
+-- alert went.
+local function DropMixed(db, itemID)
+	local alerts = false
+	for _, realm in pairs(db.realms or {}) do
+		if realm.items then realm.items[itemID] = nil end
+		if realm.alerts and realm.alerts[itemID] then
+			realm.alerts[itemID] = nil
+			alerts = true
+		end
+	end
+	return alerts
+end
+
+local function UpdateBadge()
+	if ns.MinimapButton and ns.MinimapButton.UpdateBadge then ns.SafeCall(ns.MinimapButton.UpdateBadge) end
+end
+
+-- The item has suffixes: its mixed record goes.
 -- own: the item's own name, if known.
 function Data.MarkRandom(itemID, own)
 	local db = ns.db
@@ -215,15 +233,20 @@ function Data.MarkRandom(itemID, own)
 	if type(own) == "string" and was ~= own then db.randomItems[itemID] = own end
 	if was ~= nil then return end
 	if db.randomItems[itemID] == nil then db.randomItems[itemID] = true end
+	if DropMixed(db, itemID) then UpdateBadge() end
+end
+
+-- Mixed records left from before an item was known to have suffixes (the
+-- scan that found out could still count some of its listings as plain).
+-- At load.
+function Data.DropMixedRecords()
+	local db = ns.db
+	if not db or not db.randomItems then return end
 	local alerts = false
-	for _, realm in pairs(db.realms or {}) do
-		if realm.items then realm.items[itemID] = nil end
-		if realm.alerts and realm.alerts[itemID] then
-			realm.alerts[itemID] = nil
-			alerts = true
-		end
+	for itemID in pairs(db.randomItems) do
+		if DropMixed(db, itemID) then alerts = true end
 	end
-	if alerts and ns.MinimapButton and ns.MinimapButton.UpdateBadge then ns.SafeCall(ns.MinimapButton.UpdateBadge) end
+	if alerts then UpdateBadge() end
 end
 
 -- house: see ns.Realm (nil = the auction house you're using).
@@ -244,22 +267,26 @@ function Data.CommitScan(prices, complete, house, random)
 	local now, today = ns.Now(), Data.Today()
 	Data.InitScans(realm)
 	for id, p in pairs(prices) do
-		local rec = realm.items[id]
-		if not rec then
-			rec = { d = {} }
-			realm.items[id] = rec
+		-- (None for an item with suffixes: listings of it read before the scan
+		-- knew would make its mixed record again.)
+		if not Data.IsRandom(id) then
+			local rec = realm.items[id]
+			if not rec then
+				rec = { d = {} }
+				realm.items[id] = rec
+			end
+			local low = math.floor(p.low + 0.5)
+			local market = math.max(low, Data.MarketPrice(p.list) or low)
+			rec.p, rec.m, rec.q, rec.s = low, market, p.qty, now
+			if p.name then rec.nm = p.name end
+			if p.lk then rec.lk = p.lk end
+			if p.list then
+				local parts = {}
+				for key, count in pairs(p.list) do parts[#parts + 1] = count .. "," .. key end
+				rec.l = table.concat(parts, ";")
+			end
+			Data.AddScan(rec, today, market, p.qty)
 		end
-		local low = math.floor(p.low + 0.5)
-		local market = math.max(low, Data.MarketPrice(p.list) or low)
-		rec.p, rec.m, rec.q, rec.s = low, market, p.qty, now
-		if p.name then rec.nm = p.name end
-		if p.lk then rec.lk = p.lk end
-		if p.list then
-			local parts = {}
-			for key, count in pairs(p.list) do parts[#parts + 1] = count .. "," .. key end
-			rec.l = table.concat(parts, ";")
-		end
-		Data.AddScan(rec, today, market, p.qty)
 	end
 	if complete then
 		for id, rec in pairs(realm.items) do
