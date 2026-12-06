@@ -12,6 +12,7 @@ local TAB_SIZE = 32
 local TAB_GAP = 12
 local MIN_WIDTH = 250
 local SCROLLBAR = 24 -- room kept on the right for the scrollbar
+local COLUMN_GAP = 16 -- between sections side by side
 
 ns.SLOT_SIZE = SLOT
 ns.windows = {}
@@ -332,21 +333,39 @@ function Window:LayoutSections(sections, acquire)
 
 	local gridWidth = cols * SLOT + (cols - 1) * SPACING
 	local width = math.max(MIN_WIDTH, left + gridWidth + SCROLLBAR + m.right)
-	local y = 0 -- (in the scroll area, from its top)
 	local headerIndex = 0
 	local anySlots = false
 	local extras = {} -- addButtons shown
 
-	for i, section in ipairs(sections) do
+	-- Sections go on rows ("shelves"), in order: one fitting in what's left of
+	-- a row goes beside the one before it (a few items each: side by side, not
+	-- a row each). One with more items than a row holds gets the whole width.
+	-- The last on each row has its title's line run to the right edge.
+	local shelf -- { top, bottom, x (where the next could go), members = { {header, x, w}, ... } }
+	local y = 0 -- (in the scroll area, from its top: where the next row goes)
+	local function CloseShelf()
+		if not shelf then return end
+		for k, mem in ipairs(shelf.members) do
+			local w = k == #shelf.members and (gridWidth - mem.x) or mem.w
+			mem.header:SetWidth(w)
+			local line = w - mem.header.text:GetStringWidth() - 10
+			mem.header.line:SetShown(line > 4)
+			mem.header.line:SetWidth(math.max(1, line))
+		end
+		y = shelf.bottom - SECTION_GAP
+		shelf = nil
+	end
+
+	for _, section in ipairs(sections) do
 		if section.numSlots > 0 or section.alwaysShow then
 			anySlots = true
+			local n = section.slots and #section.slots or section.numSlots
+			if section.addButton then n = n + 1 end
+
 			local header
 			if section.title then
 				headerIndex = headerIndex + 1
 				header = self:Header(headerIndex)
-				header:ClearAllPoints()
-				header:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
-				header:SetSize(gridWidth, SECTION_TITLE)
 				local text = section.title
 				if section.extra then text = text .. "  |cffffffff" .. section.extra .. "|r" end
 				local used = section.numSlots - section.numFree
@@ -356,30 +375,55 @@ function Window:LayoutSections(sections, acquire)
 					text = ("%s  |cff8c8c8c%d/%d|r"):format(text, used, section.numSlots)
 				end
 				-- (An empty one that takes drops: just its title, saying so.)
-				local compact = section.dropId and section.numSlots == 0 and not section.addButton
-				if compact then text = text .. "   |cff5c5c5cdrop items here|r" end
+				if section.dropId and n == 0 then text = text .. "   |cff5c5c5cdrop items here|r" end
 				header.text:SetText(text)
-				header.line:SetWidth(math.max(1, gridWidth - header.text:GetStringWidth() - 10))
 				header.dropId = section.dropId
 				header:EnableMouse(section.dropId ~= nil)
 				header.hint:Hide()
+				header:SetHeight(SECTION_TITLE)
 				header:Show()
-				y = y - SECTION_TITLE
 			end
+			local compact = header and section.dropId and n == 0 -- (title only)
+			local hint = n == 0 and not compact -- ("Nothing here", a slot high)
+
+			-- How wide: its slots (one row, or the whole width if more), and
+			-- room for its title.
+			local full = n > cols or hint
+			local span = full and cols or math.max(n, 1)
+			local w = full and gridWidth or (span * SLOT + (span - 1) * SPACING)
+			if header and not full then w = math.max(w, header.text:GetStringWidth() + 12) end
+			if w > gridWidth then full, w = true, gridWidth end
+
+			-- Beside the last section, or on a new row.
+			local x
+			if shelf and not full and shelf.x + COLUMN_GAP + w <= gridWidth then
+				x = shelf.x + COLUMN_GAP
+			else
+				CloseShelf()
+				shelf = { top = y, bottom = y, x = 0, members = {} }
+				x = 0
+			end
+			local top = shelf.top
+			if header then
+				header:ClearAllPoints()
+				header:SetPoint("TOPLEFT", content, "TOPLEFT", x, top)
+				shelf.members[#shelf.members + 1] = { header = header, x = x, w = w }
+			end
+			local slotsTop = header and (top - SECTION_TITLE) or top
 
 			local tint = SECTION_TINT[section.key]
 				or (section.plain and SECTION_TINT.main)
 				or SECTION_TINT.default
 			local index = 0
 			local function Spot(b)
-				local col = index % cols
-				local row = math.floor(index / cols)
+				local col = index % span
+				local row = math.floor(index / span)
 				-- (Placed only when that changed: this runs on every change to the bags.)
-				local x, by = col * (SLOT + SPACING), y - row * (SLOT + SPACING)
-				if b.fbX ~= x or b.fbY ~= by then
+				local bx, by = x + col * (SLOT + SPACING), slotsTop - row * (SLOT + SPACING)
+				if b.fbX ~= bx or b.fbY ~= by then
 					b:ClearAllPoints()
-					b:SetPoint("TOPLEFT", content, "TOPLEFT", x, by)
-					b.fbX, b.fbY = x, by
+					b:SetPoint("TOPLEFT", content, "TOPLEFT", bx, by)
+					b.fbX, b.fbY = bx, by
 				end
 				index = index + 1
 			end
@@ -409,24 +453,25 @@ function Window:LayoutSections(sections, acquire)
 				extras[section.addButton] = true
 			end
 
-			if index == 0 then
-				if header and section.dropId then
-					y = y + SECTION_GAP / 2 -- (title only: tighter)
-				else
-					if header then
-						header.hint:SetText("Nothing here. Drag items onto it in the list.")
-						header.hint:Show()
-						header:SetHeight(SECTION_TITLE + SLOT)
-					end
-					y = y - SLOT
+			local bottom
+			if compact then
+				bottom = slotsTop + SECTION_GAP / 2 -- (title only: tighter)
+			elseif index == 0 then
+				if header then
+					header.hint:SetText("Nothing here. Drag items onto it in the list.")
+					header.hint:Show()
+					header:SetHeight(SECTION_TITLE + SLOT)
 				end
+				bottom = slotsTop - SLOT
 			else
-				local rows = math.ceil(index / cols)
-				y = y - rows * (SLOT + SPACING) + SPACING
+				bottom = slotsTop - math.ceil(index / span) * (SLOT + SPACING) + SPACING
 			end
-			if i < #sections then y = y - SECTION_GAP end
+			shelf.bottom = math.min(shelf.bottom, bottom)
+			shelf.x = full and gridWidth or (x + w)
 		end
 	end
+	CloseShelf()
+	y = y + SECTION_GAP -- (no gap after the last row)
 
 	for b in pairs(previous) do
 		if not self.shownButtons[b] then b:Hide() end
