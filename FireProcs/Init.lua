@@ -20,6 +20,7 @@ local DEFAULTS = {
 	remindAnnounce = true,  -- ...announce it once
 	remindIcon = true,      -- ...and keep an icon up until you recast it
 	remindIconMinutes = 0,  -- ...or until this many minutes have passed (0 = no limit)
+	missingInBuffs = false, -- ...shown among your buffs (the game's buff frame) instead (Display.lua)
 	-- Timer bars on the game's buff icons (see BuffBars.lua).
 	buffBars = false,
 	buffBarHeight = 4,      -- pixels

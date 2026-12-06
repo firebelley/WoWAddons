@@ -200,6 +200,9 @@ local function BuildMain()
 	Checkbox("remindIcon", "Keep an icon up until you recast it",
 		"A pulsing icon of the missing buff until you recast it.",
 		RefreshReminders)
+	Checkbox("missingInBuffs", "Show the icon among your buffs",
+		"Missing buffs appear in your buff bar, red and blinking, after your other buffs.",
+		RefreshReminders)
 	Slider("remindIconMinutes", "Hide the icon after",
 		"Hide the icon after this long even if not recast. Never: keep it until you recast.",
 		0, 10, 1,

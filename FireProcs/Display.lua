@@ -215,16 +215,39 @@ ns.On("PLAYER_REGEN_ENABLED", function()
 	end
 end)
 
-local function CreateMissingButton()
-	local b = CreateFrame("Frame", nil, missingRow)
+-- The game's red debuff border (the art is 40 wide around a 30-wide icon).
+local DEBUFF_BORDER = "ui-debuff-border-default-noicon"
+local BORDER_RATIO = 40 / 30
+
+-- buffStyle: drawn like the game's own buff icons (for the buff frame): the
+-- whole icon art, the game's red debuff border. Otherwise: a cropped icon in a
+-- plain red frame.
+local function CreateMissingButton(parent, buffStyle)
+	local b = CreateFrame("Frame", nil, parent or missingRow)
 	b:SetSize(AURA_SIZE, AURA_SIZE)
-	local edge = b:CreateTexture(nil, "BACKGROUND")
-	edge:SetPoint("TOPLEFT", -2, 2)
-	edge:SetPoint("BOTTOMRIGHT", 2, -2)
-	edge:SetColorTexture(0.9, 0.1, 0.1, 1)
+	local border
+	if buffStyle then
+		border = b:CreateTexture(nil, "OVERLAY")
+		if border.SetAtlas and pcall(border.SetAtlas, border, DEBUFF_BORDER) and border:GetAtlas() then
+			border:SetPoint("CENTER")
+			border:SetSize(AURA_SIZE * BORDER_RATIO, AURA_SIZE * BORDER_RATIO)
+			b:SetScript("OnSizeChanged", function(_, w, h)
+				border:SetSize(w * BORDER_RATIO, h * BORDER_RATIO)
+			end)
+		else
+			border:Hide()
+			border = nil -- (no such art here: the plain frame below)
+		end
+	end
+	if not border then
+		local edge = b:CreateTexture(nil, "BACKGROUND")
+		edge:SetPoint("TOPLEFT", -2, 2)
+		edge:SetPoint("BOTTOMRIGHT", 2, -2)
+		edge:SetColorTexture(0.9, 0.1, 0.1, 1)
+	end
 	b.icon = b:CreateTexture(nil, "ARTWORK")
 	b.icon:SetAllPoints()
-	b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	if not buffStyle then b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93) end
 	b.icon:SetDesaturated(true)
 	b.icon:SetVertexColor(1, 0.6, 0.6)
 	local ag = b:CreateAnimationGroup()
@@ -265,11 +288,70 @@ local function PlaceMissingRow(procCount)
 end
 Display.PlaceMissingRow = PlaceMissingRow
 
+-- Option (db.missingInBuffs): show them among your buffs instead, as if they
+-- were buffs. The game's buff frame keeps all its buff slots laid out on its
+-- grid, the empty ones too (just hidden) - so the next empty slot is exactly
+-- where the next buff would go, and a missing buff's icon is put over it.
+-- Nothing of the game's own is changed. Without the buff frame, or with no
+-- empty slot left, they stay in the row above.
+local inBuffs = {} -- icons over the buff frame's empty slots
+
+-- The buff frame's empty slots, in order, or nil if it can't be used now.
+local spare = {}
+local function SpareSlots()
+	local bf = BuffFrame
+	if not (ns.db.missingInBuffs and bf and type(bf.auraFrames) == "table" and bf:IsVisible()) then return nil end
+	if bf.IsEditing and bf:IsEditing() then return nil end -- (Edit Mode fills every slot with samples)
+	wipe(spare)
+	for _, b in ipairs(bf.auraFrames) do
+		if not b.isAuraAnchor and b.Icon then
+			if b:IsShown() then
+				wipe(spare) -- (only slots after the last buff shown)
+			else
+				spare[#spare + 1] = b
+			end
+		end
+	end
+	return spare
+end
+
+local function Fill(b, m)
+	b.icon:SetTexture(m.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+	b.name = m.name
+	b:Show()
+	-- (A new frame starts out shown, so OnShow doesn't fire for it: start
+	-- the pulse here too, or only icons that were hidden before would pulse.)
+	if not b.pulse:IsPlaying() then b.pulse:Play() end
+end
+
+local lastMissing = {}
+
 -- list: { name, icon } for each buff to recast.
 function Display.SetMissing(list)
-	local n = #list
+	lastMissing = list
+	local slots = SpareSlots()
+	local used = 0
+	if slots then
+		for i = 1, math.min(#list, #slots) do
+			local b = inBuffs[i]
+			if not b then
+				b = CreateMissingButton(UIParent, true)
+				b:SetFrameStrata(BuffFrame:GetFrameStrata())
+				inBuffs[i] = b
+			end
+			b:SetFrameLevel(BuffFrame:GetFrameLevel() + 10)
+			b:ClearAllPoints()
+			b:SetPoint("TOPLEFT", slots[i].Icon, "TOPLEFT")
+			b:SetPoint("BOTTOMRIGHT", slots[i].Icon, "BOTTOMRIGHT")
+			Fill(b, list[i])
+			used = i
+		end
+	end
+	for i = used + 1, #inBuffs do inBuffs[i]:Hide() end
+
+	local n = #list - used
 	missingRow:SetWidth(math.max(n * AURA_SIZE + math.max(n - 1, 0) * AURA_GAP, 1))
-	for i, m in ipairs(list) do
+	for i = 1, n do
 		local b = missingButtons[i]
 		if not b then
 			b = CreateMissingButton()
@@ -277,15 +359,25 @@ function Display.SetMissing(list)
 		end
 		b:ClearAllPoints()
 		b:SetPoint("LEFT", missingRow, "LEFT", (i - 1) * (AURA_SIZE + AURA_GAP), 0)
-		b.icon:SetTexture(m.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-		b.name = m.name
-		b:Show()
-		-- (A new frame starts out shown, so OnShow doesn't fire for it: start
-		-- the pulse here too, or only icons that were hidden before would pulse.)
-		if not b.pulse:IsPlaying() then b.pulse:Play() end
+		Fill(b, list[used + i])
 	end
 	for i = n + 1, #missingButtons do missingButtons[i]:Hide() end
 end
+
+-- The buff frame moves its buffs along as they come and go (and Edit Mode can
+-- rearrange it): put the icons back on its next empty slots each time.
+ns.On("PLAYER_LOGIN", function()
+	local bf = BuffFrame
+	if not bf then return end
+	local function Again()
+		if ns.db.missingInBuffs or #inBuffs > 0 then ns.SafeCall(Display.SetMissing, lastMissing) end
+	end
+	for _, method in ipairs({ "UpdateAuraButtons", "UpdateGridLayout" }) do
+		if type(bf[method]) == "function" then hooksecurefunc(bf, method, Again) end
+	end
+	bf:HookScript("OnShow", Again)
+	bf:HookScript("OnHide", Again)
+end)
 
 ---------------------------------------------------------------------------
 -- Placed, sized and turned on or off in Edit Mode (EditMode.lua)
