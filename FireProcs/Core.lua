@@ -14,6 +14,9 @@ local function Help()
 	print("  /fprocs - open the options")
 	print("  /fprocs procs - open the list of procs (turn each on/off)")
 	print("  /fprocs buffs - open the list of buff reminders (turn each on/off)")
+	print("  /fprocs hide - hide the buff reminder icons showing now")
+	print("  /fprocs show - show hidden ones again, right-clicked ones too")
+	print("  /fprocs toggle - hide them if any are showing, otherwise show them")
 	print("  /fprocs test - show a sample announcement")
 	print("  /fprocs reset - put the announcements back in the default spot")
 	print("  /fprocs sound - turn the sound on/off (now " .. (ns.db.sound and "on" or "off") .. ")")
@@ -49,6 +52,13 @@ SlashCmdList.FIREPROCS = function(input)
 		ns.Options.Open("procs")
 	elseif cmd == "buffs" then
 		ns.Options.Open("buffs")
+	elseif cmd == "hide" or (cmd == "toggle" and ns.SelfBuffs.AnyShown()) then
+		local n = ns.SelfBuffs.HideAll()
+		ns.Print(n > 0 and ("%d buff reminder(s) hidden. /fprocs show to bring them back."):format(n)
+			or "no buff reminders showing.")
+	elseif cmd == "show" or cmd == "toggle" then
+		local n = ns.SelfBuffs.ShowAll()
+		ns.Print(n > 0 and ("%d buff reminder(s) shown."):format(n) or "no hidden buff reminders.")
 	elseif cmd == "testcancel" then
 		-- Testing aid (not saved): remind even about buffs you cancel yourself.
 		ns.SelfBuffs.remindCancelled = not ns.SelfBuffs.remindCancelled

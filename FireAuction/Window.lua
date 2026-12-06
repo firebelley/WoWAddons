@@ -92,53 +92,119 @@ end
 -- Every item for the sort and auction house shown, in order, each with its
 -- name lowercased for searching: built once, and a search only picks from it
 -- (keeping the order) - so typing doesn't redo the names, prices and sort of
--- every item. nil: build it again (prices, sort, auction house, favorites or
--- alerts changed: Invalidate).
-local all, unnamed, order -- the list; its entries without a name yet; its sort
+-- every item. Built a few milliseconds a frame (tens of thousands of items
+-- at once would freeze the game a moment), the rows keeping the old list
+-- until it's done; also while the window is closed, so it opens at once.
+-- Items without a name yet are kept apart (unnamed), listed last until
+-- their names arrive.
+local all, unnamed, order -- the list; entries waiting for a name; its sort
 local searched, searchedIn -- the search the rows are for, and the list they're from
+local stale = true -- prices, sort or auction house changed since the list was built
+local building -- the coroutine building the next one
+local BUILD_MS = 8 -- milliseconds a frame for it while the list shows
+local BUILD_MS_CLOSED = 2 -- while it doesn't
+local deadline = 0
+-- Each item's entry, kept from one list to the next: building anew every
+-- time made tens of thousands of tables and names to clean up after, which
+-- stalled frames as much as the building did.
+local entries = {}
 
-local function Invalidate()
-	all = nil
+local function Pause()
+	if debugprofilestop() > deadline then coroutine.yield() end
 end
 
-local function BuildAll()
-	all, unnamed, order = {}, {}, nil
+-- Sorts in steps: pieces of SORT_RUN with table.sort, then merged.
+local SORT_RUN = 512
+local function SortInSteps(list, less)
+	local n = #list
+	for lo = 1, n, SORT_RUN do
+		local hi, run = math.min(lo + SORT_RUN - 1, n), {}
+		for i = lo, hi do run[#run + 1] = list[i] end
+		table.sort(run, less)
+		for i = lo, hi do list[i] = run[i - lo + 1] end
+		Pause()
+	end
+	local src, dst, width = list, {}, SORT_RUN
+	while width < n do
+		local k = 1
+		for lo = 1, n, 2 * width do
+			local mid, hi = math.min(lo + width - 1, n), math.min(lo + 2 * width - 1, n)
+			local i, j = lo, mid + 1
+			while i <= mid and j <= hi do
+				if less(src[j], src[i]) then
+					dst[k], j = src[j], j + 1
+				else
+					dst[k], i = src[i], i + 1
+				end
+				k = k + 1
+				if k % 256 == 0 then Pause() end
+			end
+			for x = i, mid do dst[k], k = src[x], k + 1 end
+			for x = j, hi do dst[k], k = src[x], k + 1 end
+		end
+		src, dst = dst, src
+		width = width * 2
+	end
+	return src
+end
+
+-- The list, its unnamed entries and its sort (run as a coroutine: Pause).
+local function MakeList()
+	local list, waiting = {}, {}
 	local realm = ns.Realm(View())
-	if not realm then return end
+	if not realm then return list, waiting, nil end
 	local sort = SORTS[sortIndex].key
 	local flips = sort == "flip" and (ns.Flip.All(View(), function() Window.Refresh() end) or {})
 	local valueOf = SORTS[sortIndex].value
-	for id, rec in pairs(realm.items) do
-		local name = ns.Data.Name(id, rec)
-		if not name and C_Item and C_Item.RequestLoadItemDataByID then
-			pcall(C_Item.RequestLoadItemDataByID, ns.Data.ItemID(id))
+	-- (Keys first: a scan saved meanwhile may add items, and that would
+	-- break going through them over several frames.)
+	local ids = {}
+	for id in pairs(realm.items) do ids[#ids + 1] = id end
+	Pause()
+	local kept = {}
+	for n, id in ipairs(ids) do
+		local rec = realm.items[id]
+		if rec then
+			local name = ns.Data.Name(id, rec)
+			if not name and C_Item and C_Item.RequestLoadItemDataByID then
+				pcall(C_Item.RequestLoadItemDataByID, ns.Data.ItemID(id))
+			end
+			local entry = entries[id]
+			if not entry then
+				entry = { id = id }
+			end
+			kept[id] = entry
+			if entry.lower == nil or entry.name ~= name then
+				entry.name, entry.lower = name or ("item " .. id), name and name:lower()
+			end
+			entry.rec, entry.fav, entry.alert = rec, IsFavorite(id), ns.Alerts.Hit(realm, id)
+			entry.pct, entry.score = nil, nil
+			if sort == "rising" or sort == "falling" then entry.pct = ns.Data.Trend(rec) end
+			if flips then
+				local f = flips[id]
+				entry.pct = f and f.gain
+			end
+			if valueOf then
+				local ok, v = ns.SafeCall(valueOf, id, View())
+				entry.score = ok and type(v) == "number" and v or nil
+			end
+			-- Rising/falling/flip/alerts and added sorts only list items with one - except
+			-- items at their alert price and favorites, which always show.
+			local include
+			if sort == "alerts" then
+				include = realm.alerts and realm.alerts[id] or entry.fav
+			else
+				include = (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
+					or entry.pct or entry.score or entry.fav or entry.alert
+			end
+			if include then
+				if name then list[#list + 1] = entry else waiting[#waiting + 1] = entry end
+			end
 		end
-		local entry = { id = id, rec = rec, name = name or ("item " .. id), lower = name and name:lower(),
-			fav = IsFavorite(id), alert = ns.Alerts.Hit(realm, id) }
-		if sort == "rising" or sort == "falling" then entry.pct = ns.Data.Trend(rec) end
-		if flips then
-			local f = flips[id]
-			entry.pct = f and f.gain
-		end
-		if valueOf then
-			local ok, v = ns.SafeCall(valueOf, id, View())
-			entry.score = ok and type(v) == "number" and v or nil
-		end
-		-- Rising/falling/flip/alerts and added sorts only list items with one - except
-		-- items at their alert price and favorites, which always show.
-		local include
-		if sort == "alerts" then
-			include = realm.alerts and realm.alerts[id] or entry.fav
-		else
-			include = (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
-				or entry.pct or entry.score or entry.fav or entry.alert
-		end
-		if include then
-			all[#all + 1] = entry
-			if not name then unnamed[#unnamed + 1] = entry end
-		end
+		if n % 64 == 0 then Pause() end
 	end
-	order = function(a, b)
+	entries = kept
+	local function Less(a, b)
 		if (a.alert ~= nil) ~= (b.alert ~= nil) then return a.alert ~= nil end
 		if a.fav ~= b.fav then return a.fav end
 		if valueOf then
@@ -163,44 +229,119 @@ local function BuildAll()
 		end
 		return a.name < b.name
 	end
-	table.sort(all, order)
+	return SortInSteps(list, Less), waiting, Less
 end
 
--- Names that have arrived since: into their entries, and the list sorted
--- again. Whether any did.
+local function ListShown()
+	return frame and frame:IsShown() and tab == 1
+end
+
+local Built, Rebuild -- (below)
+local builder = CreateFrame("Frame")
+builder:Hide()
+
+-- One frame's share of building; true when it's done (or failed).
+local function Step()
+	deadline = debugprofilestop() + (ListShown() and BUILD_MS or BUILD_MS_CLOSED)
+	local ok, list, waiting, less = coroutine.resume(building)
+	if not ok then
+		building = nil
+		builder:Hide()
+		ns.ReportError(list)
+		return true
+	end
+	if coroutine.status(building) ~= "dead" then return false end
+	building = nil
+	builder:Hide()
+	all, unnamed, order = list, waiting, less
+	searched = nil
+	Built()
+	if stale then Rebuild() end
+	return true
+end
+builder:SetScript("OnUpdate", Step)
+
+-- Builds the list again, from now on - or once the one being built is
+-- done (so changes coming often can't keep it from ever finishing). clear:
+-- drop the old one meanwhile (another sort or auction house's).
+local listView -- the auction house the list is for
+function Rebuild(clear)
+	if View() ~= listView then clear = true end
+	if building and not clear then
+		stale = true
+		return
+	end
+	stale, listView = false, View()
+	if clear then all, unnamed, order, searched = nil, nil, nil, nil end
+	building = coroutine.create(MakeList)
+	builder:Show()
+	Step()
+end
+
+-- A favorite changed: its entry moves (rather than building it all again).
+local function MoveEntry(id)
+	if not (all and order) then return false end
+	for i, e in ipairs(all) do
+		if e.id == id then
+			table.remove(all, i)
+			e.fav = IsFavorite(id)
+			local lo, hi = 1, #all + 1
+			while lo < hi do
+				local mid = math.floor((lo + hi) / 2)
+				if order(all[mid], e) then lo = mid + 1 else hi = mid end
+			end
+			table.insert(all, lo, e)
+			searched = nil
+			return true
+		end
+	end
+	return false
+end
+
+-- Names that have arrived since: merged into the list in order. Whether any did.
 local function NamesArrived()
-	if not (all and unnamed and #unnamed > 0) then return false end
-	local still, changed = {}, false
+	if not (all and unnamed and order and #unnamed > 0) then return false end
+	local still, named = {}, {}
 	for _, e in ipairs(unnamed) do
 		local name = ns.Data.Name(e.id, e.rec)
 		if name then
-			e.name, e.lower, changed = name, name:lower(), true
+			e.name, e.lower = name, name:lower()
+			named[#named + 1] = e
 		else
 			still[#still + 1] = e
 		end
 	end
 	unnamed = still
-	if changed then
-		if order then table.sort(all, order) end
-		searched = nil -- (a newly named one may match the search now)
+	if #named == 0 then return false end
+	table.sort(named, order)
+	local merged, i, j = {}, 1, 1
+	while i <= #all or j <= #named do
+		if j > #named or (i <= #all and not order(named[j], all[i])) then
+			merged[#merged + 1], i = all[i], i + 1
+		else
+			merged[#merged + 1], j = named[j], j + 1
+		end
 	end
-	return changed
+	all = merged
+	searched = nil -- (a newly named one may match the search now)
+	return true
 end
 
 -- The rows: what matches the search, from the list - or, when the search
 -- only got longer, from the rows it had (nothing else can match).
 local function BuildResults()
-	if not all then BuildAll() end
 	local query = search and strtrim(search:GetText() or ""):lower() or ""
 	local from = all
-	if searchedIn == all and searched and searched ~= "" and query:sub(1, #searched) == searched then
+	if all and searchedIn == all and searched and searched ~= "" and query:sub(1, #searched) == searched then
 		from = {}
 		for i = 1, #results do from[i] = results[i] end
 	end
 	searched, searchedIn = query, all
 	wipe(results)
+	if not all then return end
 	if query == "" then
 		for i = 1, #all do results[i] = all[i] end
+		for _, e in ipairs(unnamed or {}) do results[#results + 1] = e end
 		return
 	end
 	for _, e in ipairs(from) do
@@ -251,7 +392,9 @@ local function UpdateRows()
 	local scanned = t > 0 and (" - " .. (synced and "synced " or "scanned ") .. ns.TimeAgo(t)) or ""
 	if #results == 0 then
 		local empty = not realm or next(realm.items) == nil
-		if empty then
+		if not all and building then
+			countText:SetText("Loading prices...")
+		elseif empty then
 			countText:SetText("No prices yet - scan at the auction house.")
 		elseif SORTS[sortIndex].key == "flip" then
 			countText:SetText(ns.Flip.Working(View()) and "Working out flips..."
@@ -809,7 +952,7 @@ end
 function Window.ToggleFavorite(itemID)
 	if not itemID then return end
 	ns.db.favorites[itemID] = not IsFavorite(itemID) or nil
-	Invalidate()
+	if not MoveEntry(itemID) then Rebuild() end
 	ns.SafeCall(BuildResults)
 	UpdateRows()
 	if detail.star then detail.star:Update() end
@@ -922,7 +1065,7 @@ local function Build()
 	local function SetSort(i)
 		sortIndex = i
 		offset = 0
-		Invalidate()
+		Rebuild(true)
 		ns.SafeCall(BuildResults)
 		UpdateRows()
 	end
@@ -1195,7 +1338,7 @@ local function Build()
 	end)
 	f:SetScript("OnShow", function()
 		UpdateHouse()
-		Invalidate()
+		if stale or not (all or building) or View() ~= listView then Rebuild() end
 		ns.SafeCall(BuildResults)
 		UpdateRows()
 		ns.SafeCall(UpdateDetail)
@@ -1238,6 +1381,11 @@ function Window.SetTab(i)
 	prices:SetShown(i == 1)
 	profit:SetShown(i == 2)
 	if i ~= 1 and listPanel then listPanel:Hide() end
+	if i == 1 then
+		if stale and not building then Rebuild() end
+		ns.SafeCall(BuildResults)
+		UpdateRows()
+	end
 	local tabs = frame.fireTabs
 	if PanelTemplates_SetTab and tabs[1].Left then
 		PanelTemplates_SetTab(frame, i)
@@ -1260,14 +1408,32 @@ function UpdateHouse() -- (declared at the top)
 end
 
 function Window.Refresh()
-	if frame and frame:IsShown() and tab == 1 then
+	if ListShown() then
 		UpdateHouse()
-		Invalidate()
+		Rebuild()
 		ns.SafeCall(BuildResults)
 		UpdateRows()
 		ns.SafeCall(UpdateDetail)
+	elseif all or building then
+		Rebuild() -- (kept up to date while closed, so it opens at once)
+	else
+		stale = true
 	end
 end
+
+-- A new list is done: onto the rows, if they show.
+function Built()
+	if not ListShown() then return end
+	ns.SafeCall(BuildResults)
+	UpdateRows()
+end
+
+-- Built a while after logging in, so the first opening is quick too.
+ns.On("PLAYER_LOGIN", function()
+	C_Timer.After(10, function()
+		if not (all or building) then ns.SafeCall(Rebuild) end
+	end)
+end)
 
 -- Opening or leaving an auction house: show that one's prices again.
 function Window.HouseChanged()

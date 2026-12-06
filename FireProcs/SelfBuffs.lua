@@ -69,6 +69,7 @@ local missing = {}  -- [group] = name of the buff to show for it
 local missingSince = {} -- [group] = when it went missing, for hiding the icon after a while
 local hideTimer     -- hides the next icon whose time is up (Options: "Hide the icon after")
 local dismissed = {} -- [group] = true: icon right-clicked away, until the buff is back (this session)
+local shown = {}       -- the reminder icons on screen right now: { name, icon } list
 local diedWith = {} -- [name] = true for buffs lost by dying
 local lastIDs       -- aura instance IDs at the last update
 local live = false
@@ -460,6 +461,7 @@ local function Show()
 		end)
 	end
 	table.sort(list, function(a, b) return a.name < b.name end)
+	shown = list
 	ns.Display.SetMissing(list)
 end
 
@@ -782,6 +784,28 @@ function SelfBuffs.Dismiss(name)
 	ns.Trace(name .. " reminder dismissed until you recast it")
 	Show()
 end
+
+-- /fprocs hide: dismiss every reminder icon showing now, as if each were
+-- right-clicked. Buffs that run out later get their icon as usual.
+-- Returns how many were hidden.
+function SelfBuffs.HideAll()
+	local n = #shown
+	for _, m in ipairs(shown) do dismissed[GroupOf(m.name)] = true end
+	Show()
+	return n
+end
+
+-- /fprocs show: bring back every dismissed reminder still outstanding.
+-- Returns how many came back.
+function SelfBuffs.ShowAll()
+	local before = #shown
+	wipe(dismissed)
+	Show()
+	return #shown - before
+end
+
+-- Whether any reminder icon is showing right now (for /fprocs toggle).
+function SelfBuffs.AnyShown() return #shown > 0 end
 
 -- After logging in: anything you usually have up that isn't.
 local function CheckAtLogin()
