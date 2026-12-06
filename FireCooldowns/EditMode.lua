@@ -17,7 +17,7 @@ function EditMode.Init()
 	local db = ns.db
 	ns.editMode = FireEditMode.Register({
 		name = "FireCooldowns",
-		label = "Crafting Cooldowns",
+		label = "Fire Cooldowns",
 		frame = Display.Frame(),
 		GetState = function() return { point = Copy(db.point), textSize = db.textSize } end,
 		SetState = function(s)

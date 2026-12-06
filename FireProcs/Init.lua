@@ -139,5 +139,16 @@ ns.On("ADDON_LOADED", function(name)
 		end
 		db.aliasesChecked = true
 	end
+	-- Weapon enchants used to be linked as alternatives when another one was
+	-- on the same weapon (Wizard Oil "replaced" by a Spellstone that was there
+	-- all along), so the oil was never reminded: unlink them once. Real
+	-- replacements (one poison for another) are learned again.
+	if not db.enchantGroupsChecked then
+		for _, e in pairs(db.selfBuffs) do
+			local g = type(e) == "table" and e.group and db.selfBuffs[e.group]
+			if type(e) == "table" and (e.enchant or (type(g) == "table" and g.enchant)) then e.group = nil end
+		end
+		db.enchantGroupsChecked = true
+	end
 	ns.db = db
 end)

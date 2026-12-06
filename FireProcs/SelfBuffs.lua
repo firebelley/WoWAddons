@@ -58,6 +58,7 @@ local SelfBuffs = {}
 ns.SelfBuffs = SelfBuffs
 
 local present = {}  -- [name] = { instance, expires, icon } for tracked buffs on you now
+local enchantGroups = {} -- (scratch: [group] = first enchant on you in it, each update)
 local missing = {}  -- [group] = name of the buff to show for it
 local missingSince = {} -- [group] = when it went missing, for hiding the icon after a while
 local hideTimer     -- hides the next icon whose time is up (Options: "Hide the icon after")
@@ -132,26 +133,37 @@ end
 -- An enchant's name, from the weapon's tooltip: the green line like
 -- "Firestone 1 (2 hrs)" -> "Firestone". Remembered by enchant ID; if the
 -- tooltip can't be read, "Main hand enchant".
-local function EnchantName(inv, enchantID)
+-- A weapon can carry several enchants (a green line each): the one meant is
+-- the line whose time is nearest this enchant's time left (leftMs).
+local UNIT_SECONDS = { sec = 1, min = 60, hr = 3600, hrs = 3600, hour = 3600, hours = 3600, day = 86400, days = 86400 }
+local function EnchantName(inv, enchantID, leftMs)
 	if API.IsSecret(enchantID) then enchantID = nil end
+	if API.IsSecret(leftMs) or type(leftMs) ~= "number" then leftMs = nil end
 	local names = ns.db.enchantNames
 	if enchantID and names[enchantID] then return names[enchantID] end
 	local T = C_TooltipInfo
 	local ok, data = false, nil
 	if T and T.GetInventoryItem then ok, data = pcall(T.GetInventoryItem, "player", inv) end
+	local best, bestOff
 	if ok and type(data) == "table" and type(data.lines) == "table" then
 		for _, line in ipairs(data.lines) do
 			local text, c = line.leftText, line.leftColor
 			if type(text) == "string" and not API.IsSecret(text) and type(c) == "table" and type(c.r) == "number"
 				and not API.IsSecret(c.r) and c.r < 0.2 and c.g > 0.8 and c.b < 0.2 then
-				local name = text:match("^(.-)%s*%(%d[^%)]*%)$")
+				local name, inside = text:match("^(.-)%s*%((%d[^%)]*)%)$")
 				if name and name ~= "" then
 					name = name:gsub("%s+%d+$", "")
-					if enchantID then names[enchantID] = name end
-					return name
+					local n, unit = inside:match("^(%d+)%s*(%a+)")
+					local seconds = n and UNIT_SECONDS[unit:lower()] and tonumber(n) * UNIT_SECONDS[unit:lower()]
+					local off = (seconds and leftMs) and math.abs(seconds - leftMs / 1000) or math.huge
+					if not best or off < bestOff then best, bestOff = name, off end
 				end
 			end
 		end
+	end
+	if best then
+		if enchantID then names[enchantID] = best end
+		return best
 	end
 	return (SLOT_LABEL[inv] or "Weapon") .. " enchant"
 end
@@ -413,11 +425,13 @@ local function Lost(name, info, old)
 		if GetInventoryItemID("player", info.enchant) ~= info.item then
 			return ns.Trace(name .. " went with the weapon you swapped out: not reminding")
 		end
-		-- Another enchant on that weapon now: a different poison/stone (either
-		-- one counts from now on) - or the same one, whose name couldn't be read
-		-- the first time (then the stand-in name is dropped).
+		-- Another enchant on that weapon that just appeared: a different
+		-- poison/stone (either one counts from now on) - or the same one, whose
+		-- name couldn't be read the first time (then the stand-in name is
+		-- dropped). One that was already there doesn't count: a weapon can carry
+		-- several (Spellstone and Wizard Oil), each reminded on its own.
 		for other, o in pairs(present) do
-			if o.enchant == info.enchant then
+			if o.enchant == info.enchant and not old[other] then
 				if name == (SLOT_LABEL[info.enchant] or "Weapon") .. " enchant" then
 					ns.db.selfBuffs[name] = nil
 					return ns.Trace(name .. " is " .. other)
@@ -493,7 +507,7 @@ function SelfBuffs.Update(source)
 	end)
 	-- Weapon enchants: readable in combat too.
 	ForEachEnchant(function(inv, e)
-		local name = EnchantName(inv, e.enchantID)
+		local name = EnchantName(inv, e.enchantID, e.timeLeft)
 		local icon = e.enchantIconID
 		if API.IsSecret(icon) or not icon or icon == 0 then icon = GetInventoryItemTexture("player", inv) end
 		-- (A stand-in name is learned quietly: it's normally renamed a moment later.)
@@ -574,6 +588,24 @@ function SelfBuffs.Update(source)
 	-- Swap in the new list first: the reminder checks what's up *now*.
 	local old = present
 	present = now
+
+	-- Two weapon enchants on you at once aren't alternatives to each other:
+	-- if they were linked, split them (the one the group isn't named after
+	-- leaves it).
+	wipe(enchantGroups)
+	for name, info in pairs(present) do
+		if info.enchant and Entry(name) then
+			local group = GroupOf(name)
+			local first = enchantGroups[group]
+			if first then
+				local leaving = name == group and first or name
+				Entry(leaving).group = nil
+				ns.Trace(("%s and %s are both on you: not alternatives, reminded separately"):format(first, name))
+			else
+				enchantGroups[group] = name
+			end
+		end
+	end
 	for name, info in pairs(old) do
 		if not now[name] then
 			if live then
