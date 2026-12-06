@@ -250,6 +250,14 @@ end
 -- or short and kept up by you (combat-only reminders).
 -- Returns true plus "combat" for those, or false plus the reason (only with
 -- explain: it's for debug output, and runs for every buff, often).
+-- The name of the food/elixir buff entry with this spell, if there is one.
+local function ItemEntryFor(spellId)
+	if not spellId or API.IsSecret(spellId) then return nil end
+	for name, o in pairs(ns.db.selfBuffs) do
+		if o.item and o.spellId == spellId then return name end
+	end
+end
+
 local function IsCandidate(a, explain)
 	local inBook = Spells.active[a.name] ~= nil
 	-- Your spell that the game says your pet applied, like Soul Link: it lasts
@@ -263,7 +271,12 @@ local function IsCandidate(a, explain)
 	-- time left), right as you cast that spell - a spell that isn't an attack,
 	-- with nothing else cast or used since (an elixir, someone's Battle Shout
 	-- landing then); then known by name.
-	if not inBook and byMe and (a.source == "player" or a.fromMe) and (a.duration or 0) >= MIN_DURATION then
+	-- Known as food or an elixir already (by its spell): never a spell's, even
+	-- if it once landed right as you cast one (Well Fed as you summoned your
+	-- Imp) - such a mistaken entry is merged into the food's.
+	local itemKnown = not inBook and ItemEntryFor(a.spellId)
+	if itemKnown and Entry(a.name) and Entry(a.name).from then a.notAlias = true end
+	if not inBook and not itemKnown and byMe and (a.source == "player" or a.fromMe) and (a.duration or 0) >= MIN_DURATION then
 		local e = Entry(a.name)
 		local from = Spells.LastBookCast and Spells.LastBookCast(ALIAS_WINDOW)
 		local left = (a.expires or 0) - GetTime()
@@ -623,8 +636,9 @@ local function UnAlias(old, new)
 	if not n then
 		n = { icon = e.icon, duration = e.duration, spellId = e.spellId, item = true, base = old }
 		db.selfBuffs[new] = n
+		n.inCombat, n.outOfCombat = fights, outside
 	end
-	n.inCombat, n.outOfCombat = fights, outside
+	-- (Already listed as food: its own checkboxes are the ones you set.)
 	ns.Trace(("%s isn't %s's: now %s"):format(old, e.from, new))
 end
 
