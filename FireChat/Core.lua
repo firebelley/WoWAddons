@@ -318,6 +318,9 @@ end
 -- scroll bar (right). Fit it to what's drawn now: background, tab names, and
 -- the input bar underneath. Edit Mode reads these anchors for snapping and
 -- keeping the window on screen, so both follow.
+-- Must run before Edit Mode applies the saved layout (EDIT_MODE_LAYOUTS_UPDATED,
+-- after all addons load): it sets the on-screen limits from this box then, and
+-- Blizzard's wider box would push a window snapped to the screen edge inward.
 -------------------------------------------------------------------------------
 local function FitEditModeBox()
 	local cf = DEFAULT_CHAT_FRAME
@@ -327,6 +330,8 @@ local function FitEditModeBox()
 	-- TOPLEFT must be point 1 and BOTTOMRIGHT point 2 (Edit Mode reads them so).
 	sel:SetPoint("TOPLEFT", cf, "TOPLEFT", -4, 26)
 	sel:SetPoint("BOTTOMRIGHT", cf, "BOTTOMRIGHT", 16, -30)
+	-- Without a position yet this sets no limits; Edit Mode redoes it from
+	-- this box when it places the window.
 	if cf.UpdateClampOffsets then cf:UpdateClampOffsets() end
 end
 
@@ -369,6 +374,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
 		end
 		ns.db = FireChatDB
 		ns.Options.Init()
+		FitEditModeBox()
 	elseif event == "ADDON_LOADED" and arg1 == "Blizzard_QuickJoin" then
 		if menuTab then HideButton(QuickJoinToastButton) end
 	elseif event == "PLAYER_LOGIN" then
