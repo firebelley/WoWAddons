@@ -221,10 +221,21 @@ end
 ---------------------------------------------------------------------------
 -- Search
 ---------------------------------------------------------------------------
-local searchText = nil -- lowercase, nil when not searching
+-- Each window has its own search (window.fbSearch: lowercase, nil when not
+-- searching), so searching the bank doesn't dim the bags.
+local function SearchOf(b)
+	return b.fbSearchWindow and b.fbSearchWindow.fbSearch or nil
+end
+
+local function Searching()
+	for _, w in ipairs(ns.windows) do
+		if w.fbSearch then return true end
+	end
+	return false
+end
 
 -- Matches the item's name, type or subtype ("herb", "cloth", "potion"...).
-local function MatchesSearch(link)
+local function MatchesSearch(link, searchText)
 	if not searchText then return true end
 	if not link then return false end
 	local name, _, _, _, _, itemType, itemSubType = API.GetItemInfo(link)
@@ -234,10 +245,33 @@ local function MatchesSearch(link)
 		or (itemSubType and itemSubType:lower():find(searchText, 1, true) ~= nil)
 end
 
-function IB.SetSearch(text)
+function IB.SetSearch(window, text)
 	text = text and strtrim(text):lower() or ""
-	searchText = text ~= "" and text or nil
-	for _, w in ipairs(ns.windows) do w:UpdateButtons() end
+	window.fbSearch = text ~= "" and text or nil
+	window:UpdateButtons()
+end
+
+-- A search box at the right end of the window's top strip, left of anchor
+-- (the settings gear). Closing the window clears it.
+function IB.AddSearchBox(window, name, anchor)
+	local box
+	if ns.API.TemplateExists("SearchBoxTemplate") ~= false then
+		local ok, b = pcall(CreateFrame, "EditBox", name, window, "SearchBoxTemplate")
+		if ok then box = b end
+	end
+	box = box or CreateFrame("EditBox", name, window, "InputBoxTemplate")
+	box:SetSize(150, 20)
+	box:SetPoint("RIGHT", anchor, "LEFT", -6, 0)
+	box:SetAutoFocus(false)
+	box:HookScript("OnTextChanged", function(self) IB.SetSearch(window, self:GetText()) end)
+	box:HookScript("OnEscapePressed", function(self)
+		self:SetText("")
+		self:ClearFocus()
+	end)
+	box:HookScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	window:HookScript("OnHide", function() box:SetText("") end)
+	window.searchBox = box
+	return box
 end
 
 ---------------------------------------------------------------------------
@@ -363,15 +397,15 @@ end
 -- (Items loading can change whether they match the search, or show whether
 -- they can be used.)
 ns.On("GET_ITEM_INFO_RECEIVED", function()
-	if searchText or unusablePending then
+	if unusablePending or Searching() then
 		unusablePending = false
 		IB.Invalidate()
 	end
 end)
 
-local function Unchanged(b, v, mark)
+local function Unchanged(b, v, mark, search)
 	local last = b.fbShown
-	if not (last and last.version == visualVersion and last.search == searchText
+	if not (last and last.version == visualVersion and last.search == search
 		and last.mark == mark and last.glowOption == ns.db.newItemGlow) then
 		return false
 	end
@@ -389,8 +423,9 @@ local function ApplyVisual(b, v)
 		b.fbLock:SetSize(LOCK_SIZE * scale, LOCK_SIZE * scale)
 		b.fbJunk:SetSize(JUNK_SIZE * scale, JUNK_SIZE * scale)
 	end
-	if Unchanged(b, v, mark) then return end
-	v.version, v.search, v.mark, v.glowOption = visualVersion, searchText, mark, ns.db.newItemGlow
+	local search = SearchOf(b)
+	if Unchanged(b, v, mark, search) then return end
+	v.version, v.search, v.mark, v.glowOption = visualVersion, search, mark, ns.db.newItemGlow
 	b.fbShown = v
 
 	local texture = v.texture
@@ -425,7 +460,7 @@ local function ApplyVisual(b, v)
 	b.fbJunk:SetShown(texture and v.isJunk or false)
 	b.fbLoot:SetShown(texture and v.hasLoot or false)
 	b.fbLock:SetShown(texture and mark or false)
-	b.fbDim:SetShown(texture and not MatchesSearch(v.link) or false)
+	b.fbDim:SetShown(texture and not MatchesSearch(v.link, search) or false)
 	SetGlow(b, texture and v.isNew, quality)
 
 	local link = texture and v.link or nil
@@ -669,6 +704,7 @@ function IB.AcquireLive(window, bag, slot, tag)
 	-- gets blocked (e.g. learning a recipe). Without it the button reads the
 	-- bag from its holder's ID, which stays clean.
 	b.fbBag, b.fbSlot = bag, slot
+	b.fbSearchWindow = window
 	b.fbUpdate = UpdateLive
 	AddDecorations(b)
 
@@ -777,6 +813,7 @@ function IB.AcquireCached(window, bag, slot, tag)
 		if b:HasScript(script) then b:SetScript(script, nil) end
 	end
 	b.fbBag, b.fbSlot = bag, slot
+	b.fbSearchWindow = window
 	b.fbUpdate = UpdateCached
 	b.UpdateTooltip = CachedOnEnter
 	AddDecorations(b)

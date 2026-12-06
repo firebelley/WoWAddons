@@ -164,8 +164,11 @@ local window = ns.CreateWindow({
 window.catWhere = "bank"
 ns.bank = window
 
--- The settings gear, where the bag window has it.
-ns.Menu.AddGear(window):SetPoint("TOPRIGHT", window, "TOPRIGHT", -window.metrics.right - 2, window.metrics.statusY + 3)
+-- The settings gear and search box, where the bag window has them (the search
+-- works on the saved bank too).
+local gear = ns.Menu.AddGear(window)
+gear:SetPoint("TOPRIGHT", window, "TOPRIGHT", -window.metrics.right - 2, window.metrics.statusY + 3)
+ns.ItemButtons.AddSearchBox(window, "FireBagsBankSearchBox", gear)
 
 sortTab = window:AddTab({
 	title = "Sort Bank",

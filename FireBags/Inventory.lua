@@ -220,33 +220,10 @@ end
 ---------------------------------------------------------------------------
 -- Search box, in the strip beside the portrait.
 ---------------------------------------------------------------------------
-local search
-local hasSearchTemplate = ns.API.TemplateExists("SearchBoxTemplate") ~= false
-if hasSearchTemplate then
-	local ok, box = pcall(CreateFrame, "EditBox", "FireBagsSearchBox", window, "SearchBoxTemplate")
-	if ok then search = box end
-end
-if not search then
-	search = CreateFrame("EditBox", "FireBagsSearchBox", window, "InputBoxTemplate")
-end
 -- The settings gear at the right end, the search box beside it.
 local gear = ns.Menu.AddGear(window)
 gear:SetPoint("TOPRIGHT", window, "TOPRIGHT", -window.metrics.right - 2, window.metrics.statusY + 3)
-search:SetSize(150, 20)
-search:SetPoint("RIGHT", gear, "LEFT", -6, 0)
-search:SetAutoFocus(false)
-search:HookScript("OnTextChanged", function(self)
-	ns.ItemButtons.SetSearch(self:GetText())
-end)
-search:HookScript("OnEscapePressed", function(self)
-	self:SetText("")
-	self:ClearFocus()
-end)
-search:HookScript("OnEnterPressed", function(self) self:ClearFocus() end)
-window.searchBox = search
-
--- Closing the bags clears the search.
-window:HookScript("OnHide", function() search:SetText("") end)
+ns.ItemButtons.AddSearchBox(window, "FireBagsSearchBox", gear)
 
 -- Sort on open (option). After a moment, and after any junk selling (a vendor
 -- opens your bags and sells straight away) so the two don't cross.
