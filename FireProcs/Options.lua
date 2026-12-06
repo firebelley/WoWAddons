@@ -387,8 +387,9 @@ end
 local function BuildBuffs()
 	return BuildList("Buffs",
 		"Buffs you're reminded about, added the first time you cast them. Tick when to be reminded that one's "
-			.. "gone: in a fight, out of one, or both. Short buffs like seals start as in combat only.",
-		"None yet - cast one of your buffs and it shows up here.",
+			.. "gone: in a fight, out of one, or both. Short buffs like seals start as in combat only. "
+			.. "Food and elixir buffs start off.",
+		"None yet - cast one of your buffs or eat something and it shows up here.",
 		function()
 			local list = {}
 			for name, e in pairs(ns.db.selfBuffs) do

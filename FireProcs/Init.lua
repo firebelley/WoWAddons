@@ -122,6 +122,14 @@ ns.On("ADDON_LOADED", function(name)
 	db.seen = db.seen or {}   -- [spell name] = true for every proc announced so far
 	db.selfBuffs = db.selfBuffs or {} -- [buff name] = { icon, on, group } for buff reminders
 	db.enchantNames = db.enchantNames or {} -- [weapon enchant ID] = name read from the weapon's tooltip
+	db.buffNames = db.buffNames or {} -- [spell ID] = item buff's name with its effect, "Well Fed (Spell Damage +22)"
+	-- Item buffs were first named after their text's first line, which for
+	-- Well Fed here can be the experience bonus they all share: named again
+	-- once (their settings move to the new name).
+	if not db.buffNamesRead then
+		wipe(db.buffNames)
+		db.buffNamesRead = true
+	end
 	db.enchantDurations = db.enchantDurations or {} -- [weapon enchant ID] = longest seconds left seen (BuffBars.lua)
 	-- Two enchants on one weapon used to get each other's length (Wizard Oil
 	-- saved as 2 hours, from a Spellstone): forget them once; each is learned

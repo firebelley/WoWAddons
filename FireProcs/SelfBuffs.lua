@@ -20,6 +20,12 @@
 -- readable even in combat. Learned the first time you have one; reminded when
 -- it runs out - not when you swap that weapon out or right-click it off.
 --
+-- Buffs from food, elixirs, scrolls... (yours, a minute or more, not from
+-- your spellbook) are listed too, but off until you tick them. Each is named
+-- with its effect - "Well Fed (Spell Damage +22)" - so one kind of Well Fed
+-- can be reminded and not the others. Replacing it with another of the same
+-- name (eating other food) isn't reminded.
+--
 -- Short buffs you keep up yourself (seals, Slice and Dice): under a minute,
 -- from a spell with no cooldown of its own. These are combat-only by default:
 -- when one drops during a fight, an alert and an icon until you recast it or
@@ -258,17 +264,26 @@ local function IsCandidate(a, explain)
 	-- landing then); then known by name.
 	if not inBook and byMe and (a.source == "player" or a.fromMe) and (a.duration or 0) >= MIN_DURATION then
 		local e = Entry(a.name)
-		if e and e.from then return true end
 		local from = Spells.LastBookCast and Spells.LastBookCast(ALIAS_WINDOW)
 		local left = (a.expires or 0) - GetTime()
-		if from and not API.IsHarmfulSpell(Spells.active[from]) and a.expires and a.expires > 0
-			and a.duration - left < ALIAS_WINDOW then
+		local fresh = a.expires and a.expires > 0 and a.duration - left < ALIAS_WINDOW
+		-- Checked again whenever it appears: not right after that spell, it was
+		-- never that spell's (Well Fed landing as you cast Create Spellstone).
+		if e and e.from then
+			if not fresh or from == e.from then return true end
+			a.notAlias = true
+		end
+		if not a.notAlias and from and not API.IsHarmfulSpell(Spells.active[from]) and fresh then
 			a.from = from
 			return true
 		end
 	end
 	if not byMe then
 		return false, explain and ("not cast by you (from " .. tostring(a.source or "someone outside your group") .. ")")
+	end
+	-- From an item of yours (food, an elixir): listed, off until ticked.
+	if not inBook and (a.source == "player" or a.fromMe) and (a.duration or 0) >= MIN_DURATION then
+		return true, "item"
 	end
 	if not inBook then
 		return false, explain and ("no spell named %q in your spellbook (%d spells read)"):format(a.name, Spells.count)
@@ -283,9 +298,101 @@ local function IsCandidate(a, explain)
 		.. "in combat once you cast them out of combat)"):format(tostring(duration), MIN_DURATION)
 end
 
+-- A buff's effect in a few words: "Your Spell Damage is increased by 22." ->
+-- "Spell Damage +22". Every line of its text is read; the first effect that
+-- isn't about experience is used (on this server every Well Fed also gives
+-- more experience, so that part doesn't tell them apart).
+local EFFECT_MAX = 32
+local function Short(s)
+	s = strtrim((s:gsub("[Uu]p to ", "")))
+	local n = "(%d+%%?)"
+	local what, num = s:match("^[Yy]our (.-) is increased by " .. n)
+	if not what then what, num = s:match("^[Ii]ncreases? (.-) by " .. n) end
+	if not what then what, num = s:match("^(.-) increased by " .. n) end
+	if what then return (what:gsub("^[Yy]our ", "")) .. " +" .. num, true end
+	local amount, kind = s:match("^[Rr]estores (%d+) (%a+) [pe][ev][re]r?y? 5 sec")
+	if amount then return kind .. " +" .. amount .. " per 5 sec", true end
+	if #s > EFFECT_MAX then s = s:sub(1, EFFECT_MAX):gsub("%s+%S*$", "") .. "..." end
+	return s, false
+end
+
+-- texts: lines of the buff's text. Returns the effect, or nil if there's none.
+local function Effect(texts)
+	local best, bestRank -- rank: 3 = a stat, 2 = other text, 1 = experience
+	for _, text in ipairs(texts) do
+		if type(text) == "string" and not API.IsSecret(text) then
+			text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%.%s+", "\n")
+			for s in text:gmatch("[^\n]+") do
+				s = strtrim((s:gsub("%.%s*$", "")))
+				-- (not the "15 minutes remaining" line)
+				if s ~= "" and not s:find("remaining$") then
+					local short, parsed = Short(s)
+					local rank = s:lower():find("experience") and 1 or parsed and 3 or 2
+					if short ~= "" and (not best or rank > bestRank) then best, bestRank = short, rank end
+				end
+			end
+		end
+	end
+	if not best then return nil end
+	return best:sub(1, 1):upper() .. best:sub(2)
+end
+
+local NAME_TRIES = 3
+local nameTries = {} -- [spell ID] = times its effect couldn't be read
+
+-- An item buff's name with its effect: "Well Fed (Spell Damage +22)".
+-- Read from the buff's tooltip and its spell's description, remembered by
+-- spell ID so the name stays the same.
+local function ItemBuffName(a)
+	local id = not API.IsSecret(a.spellId) and a.spellId or nil
+	local names = ns.db.buffNames
+	if id and names[id] then return names[id] end
+	local texts = {}
+	local T = C_TooltipInfo
+	if a.instance and T and T.GetUnitBuffByAuraInstanceID then
+		local ok, data = pcall(T.GetUnitBuffByAuraInstanceID, "player", a.instance)
+		if ok and type(data) == "table" and type(data.lines) == "table" then
+			for i = 2, #data.lines do -- (line 1 is its name)
+				local line = data.lines[i]
+				if type(line) == "table" then texts[#texts + 1] = line.leftText end
+			end
+		end
+	end
+	texts[#texts + 1] = API.SpellDescription(id)
+	local effect = Effect(texts)
+	if not effect then
+		-- Not loaded yet: look again shortly; after a few tries, just its name.
+		local key = id or a.name
+		nameTries[key] = (nameTries[key] or 0) + 1
+		if nameTries[key] > NAME_TRIES then return a.name end
+		if id and C_Spell and C_Spell.RequestLoadSpellData then pcall(C_Spell.RequestLoadSpellData, id) end
+		C_Timer.After(1, function() ns.SafeCall(SelfBuffs.Update, "buff name loaded") end)
+		return nil
+	end
+	local name = a.name .. " (" .. effect .. ")"
+	if id then names[id] = name end
+	return name
+end
+
 local function Learn(a, kind)
 	local db = ns.db
 	local e = db.selfBuffs[a.name]
+	if kind == "item" and not e then
+		-- Known under an older name: renamed, its checkboxes kept.
+		for old, o in pairs(db.selfBuffs) do
+			if o.item and o.spellId and o.spellId == a.spellId then
+				db.selfBuffs[old], db.selfBuffs[a.name] = nil, o
+				for group, name in pairs(missing) do
+					if name == old then missing[group] = a.name end
+				end
+				return ns.Trace(old .. " is now called " .. a.name)
+			end
+		end
+		db.selfBuffs[a.name] = { icon = a.icon, duration = a.duration, spellId = a.spellId, item = true,
+			base = a.base, inCombat = false, outOfCombat = false }
+		ns.Print(("|cffffd100%s|r can be reminded: turn it on in /fprocs buffs."):format(a.name))
+		return
+	end
 	if e then
 		e.from = a.from or e.from
 		e.icon = a.icon or e.icon
@@ -406,10 +513,13 @@ local function Lost(name, info, old)
 	end
 	-- Replaced by another buff of yours that appeared at the same moment (or
 	-- that the same spell gives: Touch of Shadow for Burning Wish).
+	-- (Not item buffs: one is never another's alternative.)
 	local from = Entry(name) and Entry(name).from
+	local isItem = Entry(name) and Entry(name).item
 	for other in pairs(present) do
 		local o = Entry(other)
-		if other ~= name and not old[other] and (Spells.WasRecentlyCast(other) or (from and o and o.from == from)) then
+		if other ~= name and not old[other] and not isItem and not (o and o.item)
+			and (Spells.WasRecentlyCast(other) or (from and o and o.from == from)) then
 			Link(other, name)
 			return
 		end
@@ -438,6 +548,16 @@ local function Lost(name, info, old)
 				end
 				Link(other, name)
 				return
+			end
+		end
+	end
+	-- Replaced by another of the same name (other food's Well Fed): on purpose.
+	local e = Entry(name)
+	if e and e.item then
+		for other in pairs(present) do
+			local o = Entry(other)
+			if other ~= name and not old[other] and o and o.base == e.base then
+				return ns.Trace(name .. " was replaced by " .. other .. ": not reminding")
 			end
 		end
 	end
@@ -482,6 +602,30 @@ local function StillUp(info, ids)
 	return any
 end
 
+-- A buff wrongly taken for one a spell gives under another name: it's an item
+-- buff, filed under its new name with the same checkboxes.
+local function UnAlias(old, new)
+	local db = ns.db
+	local e = db.selfBuffs[old]
+	if not e then return end
+	local fights, outside = Wants(old, true), Wants(old, false)
+	db.selfBuffs[old] = nil
+	for _, o in pairs(db.selfBuffs) do
+		if o.group == old then o.group = nil end
+	end
+	for group in pairs(missing) do
+		if group == old then missing[group], missingSince[group] = nil, nil end
+	end
+	present[old] = nil -- (not "lost": it's still on you, under its new name)
+	local n = db.selfBuffs[new]
+	if not n then
+		n = { icon = e.icon, duration = e.duration, spellId = e.spellId, item = true, base = old }
+		db.selfBuffs[new] = n
+	end
+	n.inCombat, n.outOfCombat = fights, outside
+	ns.Trace(("%s isn't %s's: now %s"):format(old, e.from, new))
+end
+
 -- source: what triggered this look, for debug output.
 function SelfBuffs.Update(source)
 	if not ns.db then return end
@@ -491,6 +635,12 @@ function SelfBuffs.Update(source)
 	local read = {} -- [name] = true for buffs readable right now
 	API.ForEachAura("player", "HELPFUL", function(a)
 		local ok, kind = IsCandidate(a)
+		if ok and kind == "item" then
+			a.base = a.name
+			a.name = ItemBuffName(a)
+			ok = a.name ~= nil
+			if ok and a.notAlias then UnAlias(a.base, a.name) end
+		end
 		if ok then
 			Learn(a, kind)
 			read[a.name] = true
@@ -644,7 +794,7 @@ local function CheckAtLogin()
 		-- (A buff a spell gives under another name: yours if that spell is.)
 		local e = Entry(name)
 		local yours = Spells.active[name] or (e.from and Spells.active[e.from])
-			or (e.tracking and trackingKnown[name]) or e.enchant
+			or (e.tracking and trackingKnown[name]) or e.enchant or e.item
 		if Wants(name, false) and yours and not GroupPresent(g) and not groups[g] then
 			groups[g] = true
 			Remind(name, false)
