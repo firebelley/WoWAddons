@@ -263,7 +263,7 @@ local function BankSections(entries)
 	if ns.bankModel ~= "tabs" then
 		return ns.GroupSections(entries)
 	end
-	if not ns.db.bankTabsSeparate then
+	if not ns.db.bankTabsSeparate or ns.Categories.Grouped("bank") then
 		local all = { key = "bank", family = 0, plain = true, bags = {}, numSlots = 0, numFree = 0 }
 		for _, entry in ipairs(entries) do
 			table.insert(all.bags, entry)

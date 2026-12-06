@@ -2,7 +2,9 @@
 --
 -- An item counts as new when your total of it goes up (looted, bought, mailed,
 -- traded, taken from the bank...). Moving items around, including sorting,
--- doesn't make them new. Glows clear when you hover the item or close your bags.
+-- doesn't make them new. Hovering one marks it seen (its glow stops); it stays
+-- new (in the Recent list) till your bags are closed - then the seen ones stop
+-- being new, and any you didn't look at stay new.
 local _, ns = ...
 local API = ns.API
 
@@ -12,6 +14,7 @@ ns.NewItems = NI
 local baseline        -- itemID -> total count; nil until the first full scan
 local lastSlots = {}  -- "bag:slot" -> itemID from the previous scan
 local newSlots = {}   -- "bag:slot" -> itemID currently marked new
+local seen = {}       -- "bag:slot" -> true: new, and hovered since
 
 local function SlotKey(bag, slot) return bag .. ":" .. slot end
 
@@ -46,12 +49,12 @@ function NI.Update()
 		if slots[key] ~= itemID then moved[#moved + 1] = key end
 	end
 	for _, key in ipairs(moved) do
-		local itemID = newSlots[key]
-		newSlots[key] = nil
+		local itemID, wasSeen = newSlots[key], seen[key]
+		newSlots[key], seen[key] = nil, nil
 		if itemID then
 			for otherKey, otherID in pairs(slots) do
 				if otherID == itemID and lastSlots[otherKey] ~= itemID and not newSlots[otherKey] then
-					newSlots[otherKey] = itemID
+					newSlots[otherKey], seen[otherKey] = itemID, wasSeen
 					break
 				end
 			end
@@ -63,7 +66,7 @@ function NI.Update()
 		if count > (baseline[itemID] or 0) then
 			for key, id in pairs(slots) do
 				if id == itemID and lastSlots[key] ~= itemID then
-					newSlots[key] = itemID
+					newSlots[key], seen[key] = itemID, nil
 				end
 			end
 			-- If it only grew an existing stack, mark that stack.
@@ -73,7 +76,7 @@ function NI.Update()
 			end
 			if not marked then
 				for key, id in pairs(slots) do
-					if id == itemID then newSlots[key] = itemID break end
+					if id == itemID then newSlots[key], seen[key] = itemID, nil break end
 				end
 			end
 		end
@@ -87,12 +90,24 @@ function NI.IsNew(bag, slot)
 	return newSlots[SlotKey(bag, slot)] ~= nil
 end
 
-function NI.Clear(bag, slot)
-	newSlots[SlotKey(bag, slot)] = nil
+-- New and not hovered yet: glows.
+function NI.Glows(bag, slot)
+	local key = SlotKey(bag, slot)
+	return newSlots[key] ~= nil and not seen[key]
 end
 
-function NI.ClearAll()
-	wipe(newSlots)
+-- Hovered: true if it was new and unseen.
+function NI.MarkSeen(bag, slot)
+	local key = SlotKey(bag, slot)
+	if not newSlots[key] or seen[key] then return false end
+	seen[key] = true
+	return true
+end
+
+-- Bags closed: the seen ones aren't new any more.
+function NI.ClearSeen()
+	for key in pairs(seen) do newSlots[key] = nil end
+	wipe(seen)
 end
 
 local function TakeBaseline()

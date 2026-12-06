@@ -576,7 +576,7 @@ local function UpdateLive(b)
 		count = info and info.stackCount,
 		quality = info and info.quality,
 		locked = info and info.isLocked,
-		isNew = ns.NewItems.IsNew(bag, slot),
+		isNew = ns.NewItems.Glows(bag, slot),
 		isJunk = info and (info.quality == 0 or ns.Marks.IsForSale(info.itemID, bag, slot)) and not info.hasNoValue,
 		questKind = IB.QuestKind(bag, slot, info),
 		hasLoot = info and info.hasLoot,
@@ -672,16 +672,11 @@ function IB.AcquireLive(window, bag, slot, tag)
 	b.fbUpdate = UpdateLive
 	AddDecorations(b)
 
-	-- Hovering a new item marks it as seen (not while the bags show Recent:
-	-- they're seen on leaving it, Categories.lua).
+	-- Hovering a new item marks it as seen: no more glow (it stays in Recent
+	-- till the bags close, NewItems.lua).
 	b:HookScript("OnEnter", function(self)
 		RefreshTargetCursor(self)
-		local w = ns.inventory
-		if w and w.fbFilter == ns.Categories.RECENT and ns.IsInventoryBag(self.fbBag) then return end
-		if ns.NewItems.IsNew(self.fbBag, self.fbSlot) then
-			ns.NewItems.Clear(self.fbBag, self.fbSlot)
-			SetGlow(self, false)
-		end
+		if ns.NewItems.MarkSeen(self.fbBag, self.fbSlot) then SetGlow(self, false) end
 	end)
 
 	-- Alt-click: left locks the item in place, right marks it as junk

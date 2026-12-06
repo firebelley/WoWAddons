@@ -166,8 +166,8 @@ ns.inventory = window
 window:HookScript("OnHide", function()
 	-- Keep Blizzard's (hidden) bag state in step with ours.
 	ns.CloseBlizzardBags()
-	-- Closing your bags means you've seen what's new.
-	ns.NewItems.ClearAll()
+	-- What you looked at (hovered) isn't new any more.
+	ns.NewItems.ClearSeen()
 end)
 
 ---------------------------------------------------------------------------

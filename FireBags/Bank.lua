@@ -95,7 +95,7 @@ end
 ---------------------------------------------------------------------------
 -- Window
 ---------------------------------------------------------------------------
-local sortTab
+local sortTab, separateTab
 
 local function Refresh(window)
 	if ns.UpdateBankBags then ns.UpdateBankBags() end -- before the layout: it makes room for them
@@ -141,6 +141,11 @@ local function Refresh(window)
 		end
 	end
 	sortTab:SetEnabledLook(ns.atBank)
+	if separateTab then
+		local grouped = ns.Categories.Grouped("bank")
+		separateTab:SetEnabledLook(not grouped)
+		separateTab:SetSelected(ns.db.bankTabsSeparate and not grouped)
+	end
 end
 
 local window = ns.CreateWindow({
@@ -168,7 +173,8 @@ sortTab = window:AddTab({
 		if not ns.atBank then return "|cffff4040Visit a banker to sort your bank.|r" end
 		local line = "\nAlt-click an item to lock it in place."
 		if ns.bankModel == "tabs" then
-			return (ns.db.bankTabsSeparate and "Each tab is sorted on its own." or "Sorted across all your tabs.") .. line
+			local separate = ns.db.bankTabsSeparate and not ns.Categories.Grouped("bank")
+			return (separate and "Each tab is sorted on its own." or "Sorted across all your tabs.") .. line
 		end
 		return "Special bags are sorted within themselves." .. line
 	end,
@@ -179,22 +185,22 @@ sortTab = window:AddTab({
 
 -- One grid for the whole bank, or each tab in its own section.
 if ns.bankModel == "tabs" then
-	local separateTab
 	separateTab = window:AddTab({
 		title = "Separate Tabs",
 		text = function()
+			if ns.Categories.Grouped("bank") then return "Off while All Items is grouped by category." end
 			return ns.db.bankTabsSeparate and "Each bank tab has its own section. Click to show them as one."
 				or "Your bank tabs are shown as one. Click to give each tab its own section."
 		end,
 		icon = "Interface\\Icons\\INV_Misc_Note_02",
 		onClick = function(self)
+			if ns.Categories.Grouped("bank") then return end
 			ns.db.bankTabsSeparate = not ns.db.bankTabsSeparate
 			separateTab:SetSelected(ns.db.bankTabsSeparate)
 			window:RequestRefresh()
 			if GameTooltip:GetOwner() == self then self:GetScript("OnEnter")(self) end
 		end,
 	})
-	window:HookScript("OnShow", function() separateTab:SetSelected(ns.db.bankTabsSeparate) end)
 end
 
 ---------------------------------------------------------------------------

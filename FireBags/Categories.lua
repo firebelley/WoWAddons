@@ -13,8 +13,8 @@
 -- one puts it there; on All Items, takes it out of everything (unpinned, not
 -- junk, in no category). Items in no category are "General" (not listed).
 -- Dropped on the other window's list at a banker, it moves there too (bags
--- to bank and back). While an item is held, its usual category (by type) is
--- listed even when empty, to put it back.
+-- to bank and back). Every category is listed, and Junk, even when empty
+-- (something to drop on); Recent only when there's something new.
 --
 -- While the mouse is over the window or an item is on the cursor, a list
 -- keeps the slots it showed (an item used up or moved doesn't make the rest
@@ -49,6 +49,12 @@ end
 -- where: "bags" or "bank"
 function Cat.Enabled(where)
 	return ns.db and ns.db[where == "bank" and "categoriesBank" or "categoriesBags"] or false
+end
+
+-- All Items grouped by category in that window (then the bank's tabs are one
+-- grid: Separate Tabs is off, Bags.lua).
+function Cat.Grouped(where)
+	return Cat.Enabled(where) and ns.db.categoryGroups or false
 end
 
 function Cat.Find(id)
@@ -434,26 +440,6 @@ end
 -- what just left it (this frame).
 local held, dropped, droppedAt
 
--- The usual category (by item type) of the item on the cursor: listed while
--- it's held even when empty, so an item dragged elsewhere can be put back.
-local heldHome
-local function UpdateHeldHome()
-	local home
-	if held and not ns.IsSorting() and select(3, API.GetItemInfo(held[1])) ~= 0 then
-		home = Cat.RuleOf(held[1])
-		if home == GENERAL or not Cat.Find(home) then home = nil end
-	end
-	if home == heldHome then return end
-	heldHome = home
-	-- (Only windows whose list it changes.)
-	for _, w in ipairs(ns.windows or {}) do
-		if w:IsShown() and w.catWhere and Cat.Enabled(w.catWhere)
-			and (w.fbHomeOnly or (home and not (w.fbListed and w.fbListed[home]))) then
-			w:RequestRefresh()
-		end
-	end
-end
-
 ns.On("CURSOR_CHANGED", function()
 	local kind, id, link = GetCursorInfo()
 	if kind ~= "item" or not id then
@@ -465,7 +451,6 @@ ns.On("CURSOR_CHANGED", function()
 		if loc and loc.IsBagAndSlot and loc:IsBagAndSlot() then bag, slot = loc:GetBagAndSlot() end
 		held = { id, link, bag, slot }
 	end
-	UpdateHeldHome()
 end)
 
 -- target: the section's category id (General, Junk...); where: the window's
@@ -601,8 +586,6 @@ local function Row(bar, i)
 	r:SetScript("OnClick", function(self)
 		if Drop(self) then return end
 		local window = bar:GetParent()
-		-- Leaving Recent: what was new has been seen.
-		if window.fbFilter == RECENT and self.id ~= RECENT then ns.NewItems.ClearAll() end
 		window.fbFilter = self.id ~= ALL and self.id or nil
 		Cat.Release(window)
 		window:ScrollToTop()
@@ -688,19 +671,14 @@ function UpdateSidebar(window, where, counts, icons, hold)
 	local ids = { ALL, PINNED }
 	if (counts[RECENT] or 0) > 0 then ids[#ids + 1] = RECENT end
 	local firstCategory = #ids + 1
-	local homeOnly = false -- (listed only for the item on the cursor)
+	-- Every category (shown in this window), empty or not: something to drop on.
 	for _, c in ipairs(ns.db.categories) do
-		if c[where] then
-			local has = (counts[c.id] or 0) > 0 or c.always
-			if has or c.id == heldHome then ids[#ids + 1] = c.id end
-			if not has and c.id == heldHome then homeOnly = true end
-		end
+		if c[where] then ids[#ids + 1] = c.id end
 	end
-	if (counts[JUNK] or 0) > 0 then ids[#ids + 1] = JUNK end
+	ids[#ids + 1] = JUNK
 
 	local listed = {}
 	for _, id in ipairs(ids) do listed[id] = true end
-	window.fbListed, window.fbHomeOnly = listed, homeOnly
 	-- (Held: what's being looked at stays listed, even at 0.)
 	local filter = window.fbFilter
 	if hold and filter and not listed[filter] and (filter == RECENT or filter == JUNK or Cat.Find(filter)) then
