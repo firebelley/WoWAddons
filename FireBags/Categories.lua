@@ -249,7 +249,7 @@ local function Group(window, sections, where, slotCat, hold, cached)
 			end
 		end
 	end
-	if #free > 0 then byId[GENERAL].addButton = FreeTile(window, GENERAL, free, cached, GENERAL) end
+	if #free > 0 then byId[GENERAL].addButton = FreeTile(window, GENERAL, free, cached) end
 
 	-- Special bags: their items, then their empty slots as a tile.
 	if collapse then
@@ -453,10 +453,12 @@ ns.On("CURSOR_CHANGED", function()
 	end
 end)
 
--- target: the section's category id (General, Junk...); where: the window's
--- "bags"/"bank"; toBag, toSlot: the slot it was dropped in.
+-- target: the section's category id (Junk, a category...); where: the window's
+-- "bags"/"bank"; toBag, toSlot: the slot it was dropped in. (Not General or
+-- Pinned: an item leaves its category only when dropped on General's header
+-- or sidebar entry.)
 function Cat.DroppedInto(target, where, toBag, toSlot)
-	if not target or target == PINNED or not where then return end
+	if not target or target == PINNED or target == GENERAL or not where then return end
 	local item = held
 	if item then
 		local kind, id = GetCursorInfo()

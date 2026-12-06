@@ -601,6 +601,10 @@ local function Build()
 		end
 	end
 	panel = f
+	-- A layer above the profession window: dragged over it, the panel draws
+	-- whole on top instead of interleaving with the window's parts. Set before
+	-- the secure Craft button exists (the panel can't change after that in combat).
+	f:SetFrameStrata("HIGH")
 	f:SetWidth(WIDTH)
 	f:EnableMouse(true)
 	-- Drag it anywhere (not in combat: it holds the secure Craft button).
