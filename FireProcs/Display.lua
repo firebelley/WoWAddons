@@ -233,6 +233,7 @@ local function CreateMissingButton()
 	a:SetFromAlpha(1)
 	a:SetToAlpha(0.45)
 	a:SetDuration(0.8)
+	b.pulse = ag
 	b:SetScript("OnShow", function() ag:Play() end)
 	b:SetScript("OnHide", function() ag:Stop() end)
 	EnableClicks(b)
@@ -279,6 +280,9 @@ function Display.SetMissing(list)
 		b.icon:SetTexture(m.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
 		b.name = m.name
 		b:Show()
+		-- (A new frame starts out shown, so OnShow doesn't fire for it: start
+		-- the pulse here too, or only icons that were hidden before would pulse.)
+		if not b.pulse:IsPlaying() then b.pulse:Play() end
 	end
 	for i = n + 1, #missingButtons do missingButtons[i]:Hide() end
 end
