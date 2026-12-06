@@ -34,8 +34,9 @@ local function AddPrice(tooltip, key)
 	end
 
 	local left = "Auction house"
-	if ns.Now() - (rec.s or 0) > 86400 then
-		left = left .. " |cff999999(" .. ns.TimeAgo(rec.s) .. ")|r"
+	local seen = ns.Data.LastSeen(rec)
+	if seen and ns.Now() - seen > 86400 then
+		left = left .. " |cff999999(" .. ns.TimeAgo(seen) .. ")|r"
 	end
 	tooltip:AddDoubleLine(left, right, 1, 0.82, 0, 1, 1, 1)
 	if listed and rec.p and rec.p < market * CHEAPER then

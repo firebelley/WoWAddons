@@ -29,6 +29,7 @@ local SORTS = {
 	{ key = "alerts", label = "Alerts" },
 }
 local sortIndex = 1
+local SEARCH_DELAY = 0.15 -- seconds after the last letter typed before searching
 
 -- Sorts other addons add (FireAuction.AddSort): { key, label, help,
 -- value = fn(itemID, house) -> copper or nil, detail = fn(itemID, house) ->
@@ -88,11 +89,22 @@ end
 ---------------------------------------------------------------------------
 -- Results
 ---------------------------------------------------------------------------
-local function BuildResults()
-	wipe(results)
+-- Every item for the sort and auction house shown, in order, each with its
+-- name lowercased for searching: built once, and a search only picks from it
+-- (keeping the order) - so typing doesn't redo the names, prices and sort of
+-- every item. nil: build it again (prices, sort, auction house, favorites or
+-- alerts changed: Invalidate).
+local all, unnamed, order -- the list; its entries without a name yet; its sort
+local searched, searchedIn -- the search the rows are for, and the list they're from
+
+local function Invalidate()
+	all = nil
+end
+
+local function BuildAll()
+	all, unnamed, order = {}, {}, nil
 	local realm = ns.Realm(View())
 	if not realm then return end
-	local query = search and strtrim(search:GetText() or ""):lower() or ""
 	local sort = SORTS[sortIndex].key
 	local flips = sort == "flip" and (ns.Flip.All(View(), function() Window.Refresh() end) or {})
 	local valueOf = SORTS[sortIndex].value
@@ -101,29 +113,32 @@ local function BuildResults()
 		if not name and C_Item and C_Item.RequestLoadItemDataByID then
 			pcall(C_Item.RequestLoadItemDataByID, ns.Data.ItemID(id))
 		end
-		if query == "" or (name and name:lower():find(query, 1, true)) then
-			local entry = { id = id, rec = rec, name = name or ("item " .. id), fav = IsFavorite(id),
-				alert = ns.Alerts.Hit(realm, id) }
-			if sort == "rising" or sort == "falling" then entry.pct = ns.Data.Trend(rec) end
-			if flips then
-				local f = flips[id]
-				entry.pct = f and f.gain
-			end
-			if valueOf then
-				local ok, v = ns.SafeCall(valueOf, id, View())
-				entry.score = ok and type(v) == "number" and v or nil
-			end
-			-- Rising/falling/flip/alerts and added sorts only list items with one - except
-			-- items at their alert price and favorites, which always show.
-			if sort == "alerts" then
-				if realm.alerts and realm.alerts[id] or entry.fav then results[#results + 1] = entry end
-			elseif (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
-				or entry.pct or entry.score or entry.fav or entry.alert then
-				results[#results + 1] = entry
-			end
+		local entry = { id = id, rec = rec, name = name or ("item " .. id), lower = name and name:lower(),
+			fav = IsFavorite(id), alert = ns.Alerts.Hit(realm, id) }
+		if sort == "rising" or sort == "falling" then entry.pct = ns.Data.Trend(rec) end
+		if flips then
+			local f = flips[id]
+			entry.pct = f and f.gain
+		end
+		if valueOf then
+			local ok, v = ns.SafeCall(valueOf, id, View())
+			entry.score = ok and type(v) == "number" and v or nil
+		end
+		-- Rising/falling/flip/alerts and added sorts only list items with one - except
+		-- items at their alert price and favorites, which always show.
+		local include
+		if sort == "alerts" then
+			include = realm.alerts and realm.alerts[id] or entry.fav
+		else
+			include = (sort ~= "rising" and sort ~= "falling" and sort ~= "flip" and not valueOf)
+				or entry.pct or entry.score or entry.fav or entry.alert
+		end
+		if include then
+			all[#all + 1] = entry
+			if not name then unnamed[#unnamed + 1] = entry end
 		end
 	end
-	table.sort(results, function(a, b)
+	order = function(a, b)
 		if (a.alert ~= nil) ~= (b.alert ~= nil) then return a.alert ~= nil end
 		if a.fav ~= b.fav then return a.fav end
 		if valueOf then
@@ -147,7 +162,50 @@ local function BuildResults()
 			end
 		end
 		return a.name < b.name
-	end)
+	end
+	table.sort(all, order)
+end
+
+-- Names that have arrived since: into their entries, and the list sorted
+-- again. Whether any did.
+local function NamesArrived()
+	if not (all and unnamed and #unnamed > 0) then return false end
+	local still, changed = {}, false
+	for _, e in ipairs(unnamed) do
+		local name = ns.Data.Name(e.id, e.rec)
+		if name then
+			e.name, e.lower, changed = name, name:lower(), true
+		else
+			still[#still + 1] = e
+		end
+	end
+	unnamed = still
+	if changed then
+		if order then table.sort(all, order) end
+		searched = nil -- (a newly named one may match the search now)
+	end
+	return changed
+end
+
+-- The rows: what matches the search, from the list - or, when the search
+-- only got longer, from the rows it had (nothing else can match).
+local function BuildResults()
+	if not all then BuildAll() end
+	local query = search and strtrim(search:GetText() or ""):lower() or ""
+	local from = all
+	if searchedIn == all and searched and searched ~= "" and query:sub(1, #searched) == searched then
+		from = {}
+		for i = 1, #results do from[i] = results[i] end
+	end
+	searched, searchedIn = query, all
+	wipe(results)
+	if query == "" then
+		for i = 1, #all do results[i] = all[i] end
+		return
+	end
+	for _, e in ipairs(from) do
+		if e.lower and e.lower:find(query, 1, true) then results[#results + 1] = e end
+	end
 end
 
 local function UpdateRows()
@@ -691,7 +749,8 @@ local function UpdateDetail()
 	else
 		info[#info + 1] = ("%s: |cff999999none listed (was|r %s|cff999999)|r"):format(label, ns.Money(market))
 	end
-	info[#info + 1] = "|cff999999Seen " .. ns.TimeAgo(rec.s) .. "|r"
+	local seen = ns.Data.LastSeen(rec)
+	if seen then info[#info + 1] = "|cff999999Seen " .. ns.TimeAgo(seen) .. "|r" end
 	local alert = ns.Alerts.Text(ns.Alerts.Get(selected, View()))
 	if alert then info[#info + 1] = "|cffffd200Alert:|r " .. alert end
 	local pct, projected, _, _, days = ns.Data.Trend(rec)
@@ -750,6 +809,7 @@ end
 function Window.ToggleFavorite(itemID)
 	if not itemID then return end
 	ns.db.favorites[itemID] = not IsFavorite(itemID) or nil
+	Invalidate()
 	ns.SafeCall(BuildResults)
 	UpdateRows()
 	if detail.star then detail.star:Update() end
@@ -834,10 +894,17 @@ local function Build()
 	box:SetSize(LIST_W - 96, 20)
 	box:SetPoint("TOPLEFT", 18, -32)
 	box:SetAutoFocus(false)
+	-- (Once typing pauses, not on every letter.)
+	local typed = 0
 	box:HookScript("OnTextChanged", function()
-		offset = 0
-		ns.SafeCall(BuildResults)
-		UpdateRows()
+		typed = typed + 1
+		local mine = typed
+		C_Timer.After(SEARCH_DELAY, function()
+			if mine ~= typed then return end
+			offset = 0
+			ns.SafeCall(BuildResults)
+			UpdateRows()
+		end)
 	end)
 	box:HookScript("OnEnterPressed", function(self)
 		self:ClearFocus()
@@ -855,6 +922,7 @@ local function Build()
 	local function SetSort(i)
 		sortIndex = i
 		offset = 0
+		Invalidate()
 		ns.SafeCall(BuildResults)
 		UpdateRows()
 	end
@@ -1127,6 +1195,7 @@ local function Build()
 	end)
 	f:SetScript("OnShow", function()
 		UpdateHouse()
+		Invalidate()
 		ns.SafeCall(BuildResults)
 		UpdateRows()
 		ns.SafeCall(UpdateDetail)
@@ -1193,6 +1262,7 @@ end
 function Window.Refresh()
 	if frame and frame:IsShown() and tab == 1 then
 		UpdateHouse()
+		Invalidate()
 		ns.SafeCall(BuildResults)
 		UpdateRows()
 		ns.SafeCall(UpdateDetail)
@@ -1282,14 +1352,19 @@ ns.On("PLAYER_LOGIN", function()
 	end
 end)
 
--- Item names arrive from the server a moment after they're first asked for.
+-- Item names (and icons) arrive from the server a moment after they're
+-- first asked for: only the entries waiting for one are looked at again.
 local namesPending = false
 ns.On("GET_ITEM_INFO_RECEIVED", function()
 	if namesPending or not (frame and frame:IsShown()) then return end
 	namesPending = true
 	C_Timer.After(0.5, function()
 		namesPending = false
-		Window.Refresh()
+		if not (frame and frame:IsShown() and tab == 1) then return end
+		local ok, changed = ns.SafeCall(NamesArrived)
+		if ok and changed then ns.SafeCall(BuildResults) end
+		UpdateRows()
+		ns.SafeCall(UpdateDetail)
 	end)
 end)
 

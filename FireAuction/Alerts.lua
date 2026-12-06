@@ -48,7 +48,7 @@ local function Flush()
 		ns.Print(("|cffffd200Alert:|r %s %s %s |cff999999(your alert: %s; %s auction house, %s)|r"):format(
 			link or ItemText(e.id, e.rec), e.low and "is down to" or "is up to", ns.Money(e.price),
 			(e.low and "at or below " or "at or above ") .. ns.Money(e.limit), ns.HouseName(e.house),
-			ns.TimeAgo(e.rec.s)))
+			ns.TimeAgo(ns.Data.LastSeen(e.rec))))
 	end
 	local e = list[1]
 	local big = #list == 1

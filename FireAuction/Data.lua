@@ -9,9 +9,8 @@
 --   q  = how many were listed then (0 = none in the latest full scan)
 --   s  = when that scan was (time())
 --   nm = name
---   lk = (suffixes only, see "Random-suffix items" below) the item string
---        of a listing of it, for its tooltip and link - this session only
---        (not saved: Data.PackForSave)
+--   b  = (suffixes only, see "Random-suffix items" below) the suffix's bonus
+--        ID on its listings, for its tooltip and link (Data.ItemString)
 --   d  = { [day] = price } - one price per day: the average of that day's
 --        scans' market prices (days saved before market prices: the lowest
 --        buyouts), yours and your guild's
@@ -47,6 +46,18 @@ end
 
 function Data.DayTime(day)
 	return day * DAY + DAY / 2
+end
+
+-- When the item was last seen: its latest price's time, or - for one known
+-- only from synced day history, which has no time - its newest day's.
+function Data.LastSeen(rec)
+	if not rec then return nil end
+	if rec.s then return rec.s end
+	local last
+	for day in pairs(rec.d or {}) do
+		if not last or day > last then last = day end
+	end
+	return last and math.min(ns.Now(), Data.DayTime(last))
 end
 
 -- The market price: what most of it really sells around, not a few cheap
@@ -183,6 +194,9 @@ end
 
 -- A named listing of a suffix shows which bonus ID that suffix is:
 -- ns.db.suffixBonus[bonusID] = its code (false if two suffixes showed it).
+-- (A suffix can have several: one per strength - "of the Eagle" on a higher
+-- level item adds more.)
+local onlyBonus -- [code] = its bonus ID, for codes with just one (nil: work out again)
 function Data.LearnSuffix(itemString, key)
 	if not (itemString and ns.db and Data.IsVariant(key)) then return end
 	local ids = BonusIDs(itemString)
@@ -192,22 +206,37 @@ function Data.LearnSuffix(itemString, key)
 	local code, was = math.floor(key / VARIANT), map[ids[1]]
 	if was == nil then
 		map[ids[1]] = code
-	elseif was ~= code then
+		onlyBonus = nil
+	elseif was ~= code and was ~= false then
 		map[ids[1]] = false
+		onlyBonus = nil
 	end
 end
 
--- The code of the suffix an item string shows, if it's a known one; and
--- whether it has any bonus IDs (none: no suffix).
+-- The code of the suffix an item string shows, if it's a known one; whether
+-- it has any bonus IDs (none: no suffix); and that suffix's bonus ID.
 function Data.SuffixCode(itemString)
 	local ids = BonusIDs(itemString)
 	local map = ns.db and ns.db.suffixBonus
 	if map then
 		for _, id in ipairs(ids) do
-			if map[id] then return map[id], true end
+			if map[id] then return map[id], true, id end
 		end
 	end
 	return nil, #ids > 0
+end
+
+-- The bonus ID of a suffix that only has one; nil otherwise.
+local function OnlyBonus(code)
+	local map = ns.db and ns.db.suffixBonus
+	if not map then return nil end
+	if not onlyBonus then
+		onlyBonus = {}
+		for bonus, c in pairs(map) do
+			if c then onlyBonus[c] = onlyBonus[c] == nil and bonus or false end
+		end
+	end
+	return onlyBonus[code] or nil
 end
 
 -- The key an item link's prices are under: for an item known to have
@@ -223,11 +252,17 @@ function Data.KeyFromLink(link)
 	return code and id + code * VARIANT or id
 end
 
--- An item string for the key: for a suffix, the one saved from a listing
--- (the plain item's without one).
+-- An item string for the key: for a suffix, with its bonus ID - the one on
+-- its listings (rec.b), or the suffix's only one (synced ones) - so the game
+-- shows it with the suffix; the plain item's if neither is known.
+-- (Field 13 is how many bonus IDs; the fields before it can be left empty.)
 function Data.ItemString(key, rec)
-	if Data.IsVariant(key) and rec and type(rec.lk) == "string" then return rec.lk end
-	return "item:" .. Data.ItemID(key)
+	local id = Data.ItemID(key)
+	if Data.IsVariant(key) then
+		local bonus = rec and rec.b or OnlyBonus(math.floor(key / VARIANT))
+		if bonus then return ("item:%d::::::::::::1:%d"):format(id, bonus) end
+	end
+	return "item:" .. id
 end
 
 -- The key's item link; nil until the game has the item. For a suffix only
@@ -235,17 +270,19 @@ end
 function Data.Link(key, rec)
 	local GetInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
 	if not GetInfo then return nil end
-	if Data.IsVariant(key) and not (rec and rec.lk) then return nil end
-	local _, link = GetInfo(Data.ItemString(key, rec))
+	local itemString = Data.ItemString(key, rec)
+	if Data.IsVariant(key) and itemString == "item:" .. Data.ItemID(key) then return nil end
+	local _, link = GetInfo(itemString)
 	if link and Data.IsVariant(key) and link:match("%[(.-)%]") ~= Data.Name(key, rec) then return nil end
 	return link
 end
 
--- Shows the key's item in a tooltip (a suffix's own when a listing of it
--- was seen, else the plain item's).
+-- Shows the key's item in a tooltip: a suffix's own when its bonus ID is
+-- known, else the plain item's.
 function Data.SetTooltip(tooltip, key, rec)
-	if Data.IsVariant(key) and rec and rec.lk then
-		tooltip:SetHyperlink(rec.lk)
+	local itemString = Data.ItemString(key, rec)
+	if Data.IsVariant(key) and itemString ~= "item:" .. Data.ItemID(key) then
+		tooltip:SetHyperlink(itemString)
 	else
 		tooltip:SetItemByID(Data.ItemID(key))
 	end
@@ -302,8 +339,8 @@ function Data.Get(itemID, house)
 	return realm and itemID and realm.items[itemID]
 end
 
--- prices = { [key] = { low = copper, qty = n, name = string|nil, lk = item
---   string|nil (suffixes) } }
+-- prices = { [key] = { low = copper, qty = n, name = string|nil, b = bonus
+--   ID|nil (suffixes) } }
 -- complete: it was a full scan, so items missing from it aren't listed now.
 -- house: the auction house it was scanned at (see ns.Realm).
 -- random: { [itemID] = own name or true } found to have suffixes in this
@@ -328,7 +365,7 @@ function Data.CommitScan(prices, complete, house, random, unsure)
 			local market = math.max(low, Data.MarketPrice(p.list) or low)
 			rec.p, rec.m, rec.q, rec.s = low, market, p.qty, now
 			if p.name then rec.nm = p.name end
-			if p.lk then rec.lk = p.lk end
+			if p.b then rec.b = p.b end
 			if p.list then
 				local parts = {}
 				for key, count in pairs(p.list) do parts[#parts + 1] = count .. "," .. key end
@@ -407,8 +444,7 @@ local function Ranges(rec)
 	return rec.dr
 end
 
--- Packs every item's ranges, and drops what's only kept for the session
--- (a suffix's item string, rec.lk): just before the game saves.
+-- Packs every item's ranges: just before the game saves.
 function Data.PackForSave()
 	for _, realm in pairs(ns.db and ns.db.realms or {}) do
 		for _, rec in pairs(realm.items or {}) do
@@ -419,7 +455,6 @@ function Data.PackForSave()
 				rec.drp = #parts > 0 and table.concat(parts, ";") or nil
 				rec.dr = nil
 			end
-			rec.lk = nil
 		end
 	end
 end

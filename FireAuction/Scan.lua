@@ -22,12 +22,15 @@ local BUDGET_MAX = 25
 local FRAME_MS = 33
 local SETTLE = 1     -- seconds to wait after the last "data arrived" before reading
 local TIMEOUT = 30   -- seconds without an answer before giving up
--- A listing whose item hasn't loaded yet comes without its name, so which
--- suffix it is ("of Shadow Wrath") can't be told: its item is asked for and
--- it's read again every RETRY_EVERY seconds, for up to RETRY_FOR - then taken
--- as it is.
+-- A listing whose item hasn't loaded yet may come without its name, so which
+-- suffix it is ("of Shadow Wrath") may not be told: its item is asked for,
+-- and its listings read again once it has loaded (looked at every
+-- RETRY_EVERY seconds). Whatever hasn't loaded when nothing more has for
+-- RETRY_IDLE seconds, or after RETRY_MAX, is taken as it is. (Nothing is read
+-- while waiting: the auction house can be used.)
 local RETRY_EVERY = 0.5
-local RETRY_FOR = 5
+local RETRY_IDLE = 5
+local RETRY_MAX = 30
 
 ns.atAH = false
 local token = 0      -- invalidates timers from an older scan
@@ -70,11 +73,11 @@ local function SaveTiming(result)
 	local function S(a, b) return (a and b) and ("%.1fs"):format((b - a) / 1000) or "-" end
 	local function M(a, b) return (a and b) and ("%.0fms"):format(b - a) or "-" end
 	local text = ("%s %s: answer %s, data %s (%d updates), read %s of %s (%d frames, busy %.0fms, worst frame %.0fms, AH busy in %d),"
-		.. " names late %d (%d at the last try, waited %s), lists %s, save %s, volume %s, archive %s, refresh %s; ready at ask %s, at reading %s, ready again after %s; %s")
+		.. " names late %d (%d never, %d left out, waited %s), lists %s, save %s, volume %s, archive %s, refresh %s; ready at ask %s, at reading %s, ready again after %s; %s")
 		:format(date("%m-%d %H:%M:%S"), t.auto and "auto" or "manual",
 			S(t.asked, t.first), S(t.first, t.last), t.updates or 0,
 			S(t.readStart, t.readEnd), tostring(t.total or "-"), t.frames or 0, t.busy or 0, t.worst or 0, t.notReady or 0,
-			t.late or 0, t.never or 0, S(t.mainEnd, t.readEnd),
+			t.late or 0, t.never or 0, t.leftOut or 0, S(t.mainEnd, t.readEnd),
 			M(t.readEnd, t.lists), M(t.lists, t.saved), M(t.saved, t.volume), M(t.volume, t.archive), M(t.archive, t.refreshed),
 			t.ready0 or "?", t.readyRead or "?", S(t.asked, t.readyAt), result or "")
 	ns.Debug("scan timing: " .. text)
@@ -149,26 +152,28 @@ end
 -- different listing, not per auction).
 -- Everything is by PriceKey's key; random: { [itemID] = its own name, or
 -- true } for the items found to have suffixes; unsure: { [itemID] = true }
--- for items with suffixes some listings of which were left out.
--- later: put off here (by index) when PriceKey can't tell yet, asking for
--- its item once (asked: [itemID] = true); nil: the last try.
-local function ReadOne(i, prices, bidOnly, groups, names, random, unsure, later, asked)
+-- for items with suffixes some listings of which were left out (how many).
+-- waiting: { [itemID] = { indices } } - put off there when PriceKey can't
+-- tell yet, asking for its item the first time; nil: take it as it is.
+local function ReadOne(i, prices, bidOnly, groups, names, random, unsure, waiting)
 	local ok, name, _, count, _, _, _, _, minBid, _, buyout, bidAmount, _, _, owner, _, _, itemID =
 		pcall(AH.GetReplicateItemInfo, i)
 	if not (ok and type(itemID) == "number" and itemID > 0) then return false end
 	if not (count and count > 0) then return true end
 	local key, own, itemString = PriceKey(i, itemID, name, names)
-	if key == false and later then
-		later[#later + 1] = i
-		if not asked[itemID] then
-			asked[itemID] = true
+	if key == false and waiting then
+		local list = waiting[itemID]
+		if not list then
+			list = {}
+			waiting[itemID] = list
 			if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
 		end
+		list[#list + 1] = i
 		return true
 	end
 	if key == false and not (random[itemID] or ns.Data.IsRandom(itemID)) then key = itemID end
 	if not key then
-		unsure[itemID] = true
+		unsure[itemID] = (unsure[itemID] or 0) + 1
 		return true
 	end
 	if own then random[itemID] = own end
@@ -178,15 +183,15 @@ local function ReadOne(i, prices, bidOnly, groups, names, random, unsure, later,
 		if not p then
 			p = { low = unit, qty = 0, counts = {} }
 			prices[key] = p
-			-- A suffix's item string, for its tooltip, and to learn which
-			-- bonus ID it is (once per suffix).
+			-- A suffix's bonus ID: learned (which suffix it is), and kept
+			-- for its tooltip (once per suffix).
 			if own then
 				if not itemString then
 					local okLink, link = pcall(AH.GetReplicateItemLink, i)
 					itemString = okLink and ns.Data.ItemStringOf(link) or nil
 				end
-				p.lk = itemString
 				ns.Data.LearnSuffix(itemString, key)
+				p.b = itemString and select(3, ns.Data.SuffixCode(itemString))
 			end
 		elseif unit < p.low then
 			p.low = unit
@@ -234,21 +239,65 @@ end
 
 -- One frame's share of the reading. (A named function: a new one each frame
 -- would be garbage for the whole scan.)
--- The first pass reads every listing; later ones (self.again: indices) the
--- ones put off, the last of them taking each as it is.
+-- Whether the game has an item's data (its name) now.
+local function Loaded(itemID)
+	local GetName = C_Item and C_Item.GetItemNameByID
+	local ok, name = pcall(GetName, itemID)
+	return ok and type(name) == "string" and name ~= ""
+end
+
+-- After a pass: wait for what was put off (self.waiting), or done.
+local function Passed(self)
+	local t = timing
+	if not self.again and t then
+		local n = 0
+		for _, list in pairs(self.waiting) do n = n + #list end
+		t.late, t.mainEnd = n, debugprofilestop()
+	end
+	if next(self.waiting) == nil then
+		self.done = true
+		return
+	end
+	local now = GetTime()
+	self.again = self.again or {}
+	self.lastLoaded = self.lastLoaded or now
+	self.giveUp = self.giveUp or now + RETRY_MAX
+	self.waitUntil = now + RETRY_EVERY
+end
+
+-- Waiting: the listings of items that have loaded since, to read again -
+-- or everything left, when it's time to stop waiting.
+local function Loads(self)
+	local now = GetTime()
+	local again, names = {}, self.names
+	local last = now >= self.giveUp or now - self.lastLoaded >= RETRY_IDLE
+	for itemID, list in pairs(self.waiting) do
+		if last or Loaded(itemID) then
+			for _, i in ipairs(list) do again[#again + 1] = i end
+			self.waiting[itemID] = nil
+			names[itemID] = nil -- (its own name may have loaded too)
+		end
+	end
+	if last and timing then timing.never = #again end
+	if #again > 0 then self.lastLoaded = now end
+	self.again, self.index, self.total = again, 1, #again
+	if #again == 0 then self.waitUntil = now + RETRY_EVERY end
+end
+
+-- One frame's share of the reading: every listing, or (self.again) those of
+-- items that have loaded since they were put off - taken as they are then.
 local function ReadChunk(self, budget)
 	local began = debugprofilestop()
 	local stop = began + budget
 	local i, total = self.index, self.total
 	local prices, bidOnly, groups = self.prices, self.bidOnly, self.groups
 	local names, random, unsure = self.names, self.random, self.unsure
-	local again, asked = self.again, self.asked
-	local later = not self.last and self.later or nil
+	local again, waiting = self.again, self.waiting
 	local read = self.read
 	while i <= total do
 		if again then
-			ReadOne(again[i], prices, bidOnly, groups, names, random, unsure, later, asked)
-		elseif ReadOne(i, prices, bidOnly, groups, names, random, unsure, later, asked) then
+			ReadOne(again[i], prices, bidOnly, groups, names, random, unsure, nil)
+		elseif ReadOne(i, prices, bidOnly, groups, names, random, unsure, waiting) then
 			read = read + 1
 		end
 		i = i + 1
@@ -266,37 +315,29 @@ local function ReadChunk(self, budget)
 	if self.index > self.total then
 		if not again then
 			-- More may have arrived while reading.
-			local total = AH.GetNumReplicateItems() or 0
-			if total > self.total then
-				self.total = total
+			local more = AH.GetNumReplicateItems() or 0
+			if more > self.total then
+				self.total = more
 				return
 			end
 		end
-		local n = #self.later
-		if not again and t then t.late, t.mainEnd = n, debugprofilestop() end
-		if n == 0 then
-			self.done = true
-			return
-		end
-		-- The ones put off, again in a moment (their names may have loaded).
-		local now = GetTime()
-		self.giveUp = self.giveUp or now + RETRY_FOR
-		self.again, self.later = self.later, {}
-		self.index, self.total = 1, n
-		self.names = {} -- (an item's own name may have loaded too)
-		self.waitUntil = now + RETRY_EVERY
-		self.last = self.waitUntil >= self.giveUp
-		if self.last and t then t.never = n end
+		Passed(self)
 	end
 end
 
 reader:SetScript("OnUpdate", function(self, elapsed)
 	if self.waitUntil then
-		if GetTime() < self.waitUntil then
-			self.lastBusy = 0
+		self.lastBusy = 0
+		if GetTime() < self.waitUntil then return end
+		self.waitUntil = nil
+		local ok, err = pcall(Loads, self)
+		if not ok then
+			ns.ReportError(err)
+			Finish("scan failed.")
 			return
 		end
-		self.waitUntil = nil
+		UpdateBar()
+		if self.waitUntil then return end
 	end
 	-- What the last frame spent on everything else.
 	local other = (elapsed or 0) * 1000 - (self.lastBusy or 0)
@@ -309,7 +350,10 @@ reader:SetScript("OnUpdate", function(self, elapsed)
 	end
 	if self.done then
 		local t = timing
-		if t then t.readEnd = debugprofilestop() end
+		if t then
+			t.readEnd, t.leftOut = debugprofilestop(), 0
+			for _, n in pairs(self.unsure) do t.leftOut = t.leftOut + n end
+		end
 		-- Each item's listings as ListingKey's keys (see ReadOne).
 		local items = 0
 		for _, p in pairs(self.prices) do
@@ -370,8 +414,8 @@ local function StartReading()
 	reader.lastBusy = 0
 	reader.prices, reader.bidOnly, reader.groups = {}, {}, {}
 	reader.names, reader.random, reader.unsure = {}, {}, {}
-	reader.later, reader.asked, reader.again = {}, {}, nil
-	reader.last, reader.giveUp, reader.waitUntil = false, nil, nil
+	reader.waiting, reader.again = {}, nil
+	reader.lastLoaded, reader.giveUp, reader.waitUntil = nil, nil, nil
 	reader.house = ns.house or "faction"
 	reader:Show()
 	UpdateBar()
@@ -483,7 +527,9 @@ local function CreateBar()
 		elseif Scan.state == "settling" then
 			text = "Receiving auctions..."
 		elseif Scan.state == "reading" and reader.again then
-			text = ("Loading %d item names..."):format(reader.total)
+			local n = 0
+			for _ in pairs(reader.waiting) do n = n + 1 end
+			text = ("Loading %d items' names..."):format(n)
 		elseif Scan.state == "reading" then
 			text = ("Reading auctions... %d%%"):format(math.floor(reader.index / math.max(1, reader.total) * 100))
 		else
