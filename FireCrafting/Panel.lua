@@ -444,7 +444,11 @@ local function Draw()
 		-- How many of those are in the bank (to fetch), in FireBags' bank blue.
 		if use.bags and use.bank and m.bank > 0 then text = text .. (" |c%s(%d)|r"):format(BANK_COLOR, m.bank) end
 		row.count:SetText(text)
-		row.note:SetText(m.crafts > 0 and ("craft " .. m.crafts) or "")
+		-- What's left to do: craft it, or get it (buy, gather, ...).
+		local todo = {}
+		if m.crafts > 0 then todo[#todo + 1] = "craft " .. m.crafts end
+		if m.short > 0 then todo[#todo + 1] = "get " .. m.short end
+		row.note:SetText(table.concat(todo, ", "))
 		Place(row, y)
 		y = y - (ROW - 2)
 	end
@@ -508,6 +512,16 @@ end
 
 function Position()
 	if InCombatLockdown() then return end
+	-- Dragged somewhere: stays there (right-click the tab to dock it again).
+	local pos = ns.db.panelPos
+	if pos then
+		if placed == "free" then return end
+		placed = "free"
+		panel:ClearAllPoints()
+		panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos.x, pos.y)
+		panel:SetHeight(pos.h)
+		return
+	end
 	local pf = ProfessionsFrame
 	local left = pf:GetLeft()
 	if not left then return end
@@ -589,6 +603,24 @@ local function Build()
 	panel = f
 	f:SetWidth(WIDTH)
 	f:EnableMouse(true)
+	-- Drag it anywhere (not in combat: it holds the secure Craft button).
+	f:SetMovable(true)
+	f:SetClampedToScreen(true)
+	f:RegisterForDrag("LeftButton")
+	f:SetScript("OnDragStart", function(self)
+		if InCombatLockdown() then return end
+		self.moving = true
+		self:StartMoving()
+	end)
+	f:SetScript("OnDragStop", function(self)
+		if not self.moving then return end
+		self.moving = nil
+		self:StopMovingOrSizing()
+		self:SetUserPlaced(false) -- the position is saved here
+		ns.db.panelPos = { x = self:GetLeft(), y = self:GetTop(), h = self:GetHeight() }
+		placed = nil
+		Position()
+	end)
 	if type(f.CloseButton) == "table" then f.CloseButton:Hide() end
 	if f.SetTitle then
 		pcall(f.SetTitle, f, "To Craft")
@@ -723,8 +755,15 @@ local function BuildTab()
 	function t:SetChecked(on)
 		if setChecked then pcall(setChecked, self, on and true or false) end
 	end
-	t:SetScript("OnClick", function()
-		if InCombatLockdown() then return end -- the panel can't show or hide in combat
+	t:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	t:SetScript("OnClick", function(_, button)
+		if InCombatLockdown() then return end -- the panel can't show, hide or move in combat
+		if button == "RightButton" then
+			-- Back beside the window.
+			ns.db.panelPos, ns.db.hidden, placed = nil, nil, nil
+			Panel.Refresh()
+			return
+		end
 		ns.db.hidden = not ns.db.hidden
 		if PlaySound and SOUNDKIT then
 			PlaySound(ns.db.hidden and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
@@ -734,6 +773,7 @@ local function BuildTab()
 	t:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("To Craft")
+		if ns.db.panelPos then GameTooltip:AddLine("Right-click to put it back beside the window.", 0.6, 0.6, 0.6) end
 		GameTooltip:Show()
 	end)
 	t:SetScript("OnLeave", function() GameTooltip:Hide() end)

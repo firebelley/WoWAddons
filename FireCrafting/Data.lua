@@ -345,15 +345,18 @@ function Data.Compute(profID, use)
 	end
 	local lines = {}
 	local stack = {}
-	local function Need(slot, qty, depth)
+	-- parent: the crafted material this is an ingredient of (nil: a listed
+	-- recipe needs it directly).
+	local function Need(slot, qty, depth, parent)
 		local key = slot[2]
 		local line = lines[key]
 		if not line then
-			line = { id = key, depth = depth, need = 0, have = 0, bank = 0, crafts = 0, made = 0, short = 0 }
+			line = { id = key, depth = depth, parent = parent, need = 0, have = 0, bank = 0, crafts = 0, made = 0, short = 0 }
 			lines[key] = line
 			out.materials[#out.materials + 1] = line
 		end
-		line.depth = math.min(line.depth, depth)
+		-- Shown where it's needed least deep (directly, if any recipe is).
+		if depth < line.depth then line.depth, line.parent = depth, parent end
 		line.need = line.need + qty
 
 		local left = qty
@@ -378,7 +381,7 @@ function Data.Compute(profID, use)
 			line.made = line.made + left
 			bagPool[key] = bagPool[key] + crafts * r.made - left -- leftovers (in your bags) serve later needs
 			stack[rid] = true
-			for _, s in ipairs(r.r) do Need(s, s[1] * crafts, depth + 1) end
+			for _, s in ipairs(r.r) do Need(s, s[1] * crafts, depth + 1, key) end
 			stack[rid] = nil
 		else
 			line.short = line.short + left
@@ -392,7 +395,7 @@ function Data.Compute(profID, use)
 		out.recipes[#out.recipes + 1] = entry
 		if r then
 			stack[e.id] = true
-			for _, s in ipairs(r.r) do Need(s, s[1] * e.n, 0) end
+			for _, s in ipairs(r.r) do Need(s, s[1] * e.n, 0, nil) end
 			stack[e.id] = nil
 			if prices then
 				local c, ok = CraftCost(e.id, 0)
@@ -402,6 +405,27 @@ function Data.Compute(profID, use)
 			end
 		end
 	end
+
+	-- As a tree: each crafted material straight after it is what it's made
+	-- of. (Needs are found in list order, so an ingredient can turn up late:
+	-- a later recipe running short of bolts adds their cloth at the end.)
+	local children, roots = {}, {}
+	for _, line in ipairs(out.materials) do
+		if line.parent then
+			children[line.parent] = children[line.parent] or {}
+			table.insert(children[line.parent], line)
+		else
+			roots[#roots + 1] = line
+		end
+	end
+	local ordered = {}
+	local function Emit(line, depth)
+		line.depth = depth
+		ordered[#ordered + 1] = line
+		for _, child in ipairs(children[line.id] or {}) do Emit(child, depth + 1) end
+	end
+	for _, line in ipairs(roots) do Emit(line, 0) end
+	out.materials = ordered
 
 	if prices then
 		out.total, out.totalComplete = total, totalComplete

@@ -59,6 +59,7 @@ end)
 --             every learned recipe of each profession window you've opened
 --   useBags, useBank = count what's there as "have" (default bags only)
 --   hidden  = the panel is closed (its tab shows it again)
+--   panelPos = { x, y, h } where you dragged the panel; nil = beside the window
 ns.On("ADDON_LOADED", function(name)
 	if name ~= ADDON then return end
 	FireCraftingCharDB = FireCraftingCharDB or {}
