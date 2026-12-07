@@ -175,7 +175,8 @@ local function ReadSold(c, rows, now, house)
 				s.back = Back(c, r.auction, r.qty)
 				s.net = math.floor(r.total * (1 - ns.Cut(house))) + (s.back or 0)
 			end
-			ns.Debug(("sold row: %s x%d %s"):format(r.name, r.qty, match and "(filled in a sale)" or "(new sale)"))
+			ns.Debug(("sold row: %s x%s %s"):format(tostring(r.name or ("item " .. tostring(r.id))), tostring(r.qty),
+				match and "(filled in a sale)" or "(new sale)"))
 		end
 	end
 end

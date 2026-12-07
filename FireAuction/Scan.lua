@@ -11,16 +11,15 @@ local AH = C_AuctionHouse
 local Scan = { state = "idle" } -- idle, waiting (asked), settling (data arriving), reading
 ns.Scan = Scan
 
--- Reading takes part of each frame, however many auctions that is: a fixed
--- 2000 a frame took long enough to make text across the interface (quest
--- tracker, input boxes) flicker while it ran. The auction house can't be
--- used until it's done, so it takes what the frame has to spare: frames
--- kept to about FRAME_MS (30 a second), reading at least BUDGET_MIN and at
--- most BUDGET_MAX of each.
-local BUDGET_MIN = 5 -- milliseconds of reading a frame
-local BUDGET_MAX = 25
-local FRAME_MS = 33
-local SETTLE = 1     -- seconds to wait after the last "data arrived" before reading
+-- Reading takes part of each frame, however many auctions that is: the
+-- auction house can't be used until the scan is done anyway (the server
+-- holds it), so the sooner the better - but all at once would freeze the
+-- game for seconds. Frames are kept to about FRAME_MS, reading at least
+-- BUDGET_MIN and at most BUDGET_MAX of each.
+local BUDGET_MIN = 20 -- milliseconds of reading a frame
+local BUDGET_MAX = 50
+local FRAME_MS = 60
+local SETTLE = 0.2   -- seconds to wait after the last "data arrived" before reading (more arriving later is read too)
 local TIMEOUT = 30   -- seconds without an answer before giving up
 -- A listing whose item hasn't loaded yet may come without its name, so which
 -- suffix it is ("of Shadow Wrath") may not be told: its item is asked for,
@@ -28,9 +27,10 @@ local TIMEOUT = 30   -- seconds without an answer before giving up
 -- RETRY_EVERY seconds). Whatever hasn't loaded when nothing more has for
 -- RETRY_IDLE seconds, or after RETRY_MAX, is taken as it is. (Nothing is read
 -- while waiting: the auction house can be used.)
-local RETRY_EVERY = 0.5
-local RETRY_IDLE = 5
-local RETRY_MAX = 30
+local RETRY_EVERY = 0.25
+local RETRY_IDLE = 2
+local RETRY_MAX = 10
+local REQUESTS_PER_FRAME = 50 -- items asked for a frame
 
 ns.atAH = false
 local token = 0      -- invalidates timers from an older scan
@@ -66,6 +66,17 @@ local function Ready()
 	return ok and (ready and "yes" or "no") or "?"
 end
 
+-- Your auction house actions during the scan, by its phase: how many, and
+-- the slowest to be answered ("2 while reading (slowest 0.4s)").
+local function You(t)
+	local parts = {}
+	for phase, y in pairs(t.you or {}) do
+		parts[#parts + 1] = ("%d while %s (slowest %.1fs)"):format(y.n, phase, y.worst / 1000)
+	end
+	table.sort(parts)
+	return #parts > 0 and table.concat(parts, ", ") or "nothing"
+end
+
 local function SaveTiming(result)
 	local t = timing
 	timing = nil
@@ -73,11 +84,11 @@ local function SaveTiming(result)
 	local function S(a, b) return (a and b) and ("%.1fs"):format((b - a) / 1000) or "-" end
 	local function M(a, b) return (a and b) and ("%.0fms"):format(b - a) or "-" end
 	local text = ("%s %s: answer %s, data %s (%d updates), read %s of %s (%d frames, busy %.0fms, worst frame %.0fms, AH busy in %d),"
-		.. " names late %d (%d never, %d left out, waited %s), lists %s, save %s, volume %s, archive %s, refresh %s; ready at ask %s, at reading %s, ready again after %s; %s")
+		.. " names late %d (%d never, %d left out, waited %s, %d items asked for), you: %s, lists %s, save %s, volume %s, archive %s, refresh %s; ready at ask %s, at reading %s, ready again after %s; %s")
 		:format(date("%m-%d %H:%M:%S"), t.auto and "auto" or "manual",
 			S(t.asked, t.first), S(t.first, t.last), t.updates or 0,
 			S(t.readStart, t.readEnd), tostring(t.total or "-"), t.frames or 0, t.busy or 0, t.worst or 0, t.notReady or 0,
-			t.late or 0, t.never or 0, t.leftOut or 0, S(t.mainEnd, t.readEnd),
+			t.late or 0, t.never or 0, t.leftOut or 0, S(t.mainEnd, t.readEnd), t.requests or 0, You(t),
 			M(t.readEnd, t.lists), M(t.lists, t.saved), M(t.saved, t.volume), M(t.volume, t.archive), M(t.archive, t.refreshed),
 			t.ready0 or "?", t.readyRead or "?", S(t.asked, t.readyAt), result or "")
 	ns.Debug("scan timing: " .. text)
@@ -113,6 +124,13 @@ local function ListingKey(buyout, count, bid)
 	return ("%.0f,%d,%.0f"):format(buyout, count, bid)
 end
 
+-- Items to ask the game for (their data, for names), in order; how many
+-- have been asked for so far. And this scan's keys by listing name, and
+-- suffix codes by item string (0: unknown suffix, -1: none) - the same few
+-- thousand of each come up hundreds of thousands of times.
+local toAsk, askedFor = {}, 0
+local byName, byString = {}, {}
+
 -- Which key a listing is priced under (Data.lua, "Random-suffix items"):
 -- its item ID, or for a suffix ("of the Monkey") that suffix's key - by the
 -- listing's name when it has one, else by the suffix's bonus ID in its link.
@@ -123,26 +141,52 @@ end
 -- what its link shows).
 -- names: this scan's { [itemID] = the item's own name, or false }.
 local function PriceKey(i, itemID, name, names)
-	local own = names[itemID]
-	if own == nil then
-		own = ns.Data.OwnName(itemID) or false
-		names[itemID] = own
+	local Data = ns.Data
+	local random = Data.IsRandom(itemID)
+	if name and name ~= "" then
+		local key = byName[name]
+		if key ~= nil and (key == false or key % Data.VARIANT == itemID) then
+			if key then return key, key >= Data.VARIANT and names[itemID] or nil end
+		else
+			local own = names[itemID]
+			if own == nil then
+				own = Data.OwnName(itemID) or false
+				names[itemID] = own
+			end
+			if own then
+				key = Data.KeyFromName(itemID, name, own)
+				if key ~= itemID then
+					byName[name] = key
+					return key, own
+				end
+				if not random then
+					byName[name] = itemID
+					return itemID
+				end
+				byName[name] = false
+			end
+		end
+	elseif not random then
+		-- (No name, and not an item with suffixes: priced as it is - no
+		-- link to look at, nothing to wait for.)
+		return itemID
 	end
-	local random = ns.Data.IsRandom(itemID)
-	if own and name and name ~= "" then
-		local key = ns.Data.KeyFromName(itemID, name, own)
-		if key ~= itemID then return key, own end
-		if not random then return itemID end
-	end
+	-- By the suffix's bonus ID in the link.
 	local ok, link = pcall(AH.GetReplicateItemLink, i)
-	local itemString = ok and ns.Data.ItemStringOf(link)
+	local itemString = ok and Data.ItemStringOf(link)
 	if not itemString then return false end
-	local code, bonuses = ns.Data.SuffixCode(itemString)
-	if code then return itemID + code * ns.Data.VARIANT, own or true, itemString end
-	if bonuses then return false, nil, itemString end
+	local found = byString[itemString]
+	if found == nil then
+		local code, bonuses = Data.SuffixCode(itemString)
+		found = code or (bonuses and 0) or -1
+		byString[itemString] = found
+	end
+	if found > 0 then return itemID + found * Data.VARIANT, names[itemID] or true, itemString end
+	if found == 0 then return false, nil, itemString end
 	if random then return nil end
 	return itemID, nil, itemString
 end
+
 
 -- groups: for Volume.lua, { [key] = { [gkey] = { count, shortest time-left band } } },
 -- gkey "seller|unit price" - or just the unit price when the seller isn't
@@ -166,7 +210,7 @@ local function ReadOne(i, prices, bidOnly, groups, names, random, unsure, waitin
 		if not list then
 			list = {}
 			waiting[itemID] = list
-			if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
+			toAsk[#toAsk + 1] = itemID
 		end
 		list[#list + 1] = i
 		return true
@@ -244,6 +288,20 @@ local function Loaded(itemID)
 	local GetName = C_Item and C_Item.GetItemNameByID
 	local ok, name = pcall(GetName, itemID)
 	return ok and type(name) == "string" and name ~= ""
+end
+
+-- Asks for the next few items. (Still asking isn't idle: no giving up yet.)
+local function AskSome(self)
+	local Request = C_Item and C_Item.RequestLoadItemDataByID
+	local n = 0
+	while askedFor < #toAsk and n < REQUESTS_PER_FRAME do
+		askedFor, n = askedFor + 1, n + 1
+		if Request then pcall(Request, toAsk[askedFor]) end
+	end
+	if n > 0 then
+		if self.lastLoaded then self.lastLoaded = GetTime() end
+		if timing then timing.requests = askedFor end
+	end
 end
 
 -- After a pass: wait for what was put off (self.waiting), or done.
@@ -325,7 +383,51 @@ local function ReadChunk(self, budget)
 	end
 end
 
+---------------------------------------------------------------------------
+-- What you do at the auction house during a scan, and how long it took to
+-- be answered, by the scan's phase: for the timings.
+---------------------------------------------------------------------------
+local yourAsk, yourPhase -- debugprofilestop() of your unanswered action, and the scan's phase then
+
+local function Phase()
+	if Scan.state == "reading" then return reader.again and "loading names" or "reading" end
+	return Scan.state == "settling" and "receiving" or "waiting for the answer"
+end
+
+local function YouAsked()
+	if not Scan.Busy() then return end
+	yourAsk, yourPhase = debugprofilestop(), Phase()
+end
+
+local function YouAnswered()
+	if not yourAsk then return end
+	local t = timing
+	if t then
+		t.you = t.you or {}
+		local y = t.you[yourPhase] or { n = 0, worst = 0 }
+		t.you[yourPhase] = y
+		y.n = y.n + 1
+		y.worst = math.max(y.worst, debugprofilestop() - yourAsk)
+	end
+	yourAsk = nil
+end
+
+for _, name in ipairs({ "SendBrowseQuery", "RequestMoreBrowseResults", "SendSearchQuery", "SendSellSearchQuery",
+	"SearchForFavorites", "SearchForItemKeys", "RefreshItemSearchResults", "RefreshCommoditySearchResults",
+	"RequestMoreItemSearchResults", "RequestMoreCommoditySearchResults", "PostItem", "PostCommodity", "PlaceBid",
+	"StartCommoditiesPurchase", "ConfirmCommoditiesPurchase", "CancelAuction" }) do
+	if AH and type(AH[name]) == "function" then hooksecurefunc(AH, name, YouAsked) end
+end
+for _, event in ipairs({ "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
+	"ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED", "COMMODITY_SEARCH_RESULTS_UPDATED",
+	"COMMODITY_SEARCH_RESULTS_ADDED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_CANCELED", "BID_PLACED",
+	"COMMODITY_PRICE_UPDATED", "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
+	"AUCTION_HOUSE_SHOW_ERROR", "AUCTION_HOUSE_SHOW_NOTIFICATION" }) do
+	ns.On(event, YouAnswered)
+end
+
 reader:SetScript("OnUpdate", function(self, elapsed)
+	ns.SafeCall(AskSome, self)
 	if self.waitUntil then
 		self.lastBusy = 0
 		if GetTime() < self.waitUntil then return end
@@ -349,6 +451,15 @@ reader:SetScript("OnUpdate", function(self, elapsed)
 		return
 	end
 	if self.done then
+		-- Items found to have suffixes in this scan: what was read before as
+		-- the plain item (no name yet) can't be told apart - left out.
+		for itemID in pairs(self.random) do
+			local p = self.prices[itemID]
+			if p or self.groups[itemID] then
+				self.unsure[itemID] = (self.unsure[itemID] or 0) + (p and p.qty or 1)
+				self.prices[itemID], self.groups[itemID], self.bidOnly[itemID] = nil, nil, nil
+			end
+		end
 		local t = timing
 		if t then
 			t.readEnd, t.leftOut = debugprofilestop(), 0
@@ -415,6 +526,8 @@ local function StartReading()
 	reader.prices, reader.bidOnly, reader.groups = {}, {}, {}
 	reader.names, reader.random, reader.unsure = {}, {}, {}
 	reader.waiting, reader.again = {}, nil
+	toAsk, askedFor = {}, 0
+	byName, byString = {}, {}
 	reader.lastLoaded, reader.giveUp, reader.waitUntil = nil, nil, nil
 	reader.house = ns.house or "faction"
 	reader:Show()

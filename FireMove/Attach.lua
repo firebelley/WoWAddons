@@ -4,7 +4,8 @@
 -- of it - as close as it was (or 2 apart, if they overlapped), as far along
 -- as it was - and moves with it. When the one it's attached to is hidden, it
 -- takes its place (and so on down a chain); when it shows again, it moves
--- back.
+-- back. Not when another is attached on its other side (end caps either side
+-- of a bar): they'd cross. Those stay put.
 --
 -- Fine-tuning: Gap - and + (below zero overlaps them: bars whose outlines
 -- leave space), or the arrow keys on a selected element (Edit Mode's
@@ -103,6 +104,16 @@ local function Shown(frame)
 	return true
 end
 
+local OPPOSITE = { TOP = "BOTTOM", BOTTOM = "TOP", LEFT = "RIGHT", RIGHT = "LEFT" }
+
+-- Something else attached to the same one, on the other side of it.
+local function Flanked(a)
+	for _, other in pairs(Store() or {}) do
+		if other.to == a.to and other.side == OPPOSITE[a.side] then return true end
+	end
+	return false
+end
+
 -- Next to its target, or in its place while it's hidden. false if the game
 -- won't (the target is placed relative to it): then it's left as it was.
 local function Place(frame, a)
@@ -113,7 +124,7 @@ local function Place(frame, a)
 		p = { home = Points(frame) }
 		placed[frame] = p
 	end
-	local shown = Shown(target)
+	local shown = Shown(target) or Flanked(a)
 	local off, gap = a.off or 0, shown and (a.gap or GAP) or 0
 	local point, rel, x, y
 	if a.side == "TOP" then
