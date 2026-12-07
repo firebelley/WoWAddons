@@ -232,6 +232,9 @@ local function CreateMissingButton(parent, buffStyle)
 			border:SetPoint("CENTER")
 			border:SetSize(AURA_SIZE * BORDER_RATIO, AURA_SIZE * BORDER_RATIO)
 			b:SetScript("OnSizeChanged", function(_, w, h)
+				-- (Over the buff frame in combat the size is hidden from
+				-- addons: keep the last one, buff slots don't change size.)
+				if API.IsSecret(w) or API.IsSecret(h) then return end
 				border:SetSize(w * BORDER_RATIO, h * BORDER_RATIO)
 			end)
 		else
