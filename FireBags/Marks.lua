@@ -7,6 +7,9 @@
 -- Both are per character. A lock belongs to that one item (by its GUID, which
 -- never changes), so it goes wherever you move the item yourself - another
 -- slot, the bank - and ends when the item is gone (sold, mailed, used up).
+-- A locked stack that's used up or merged away passes its lock to another
+-- stack of the same item, if you have one (reagents: the game may take from
+-- the locked stack first).
 -- Junk marks on gear (weapons, armor) work the same way: that one piece, not
 -- the next copy you pick up. On anything else they're by item ID, so every
 -- copy of it is sold.
@@ -22,7 +25,7 @@ local API = ns.API
 local Marks = {}
 ns.Marks = Marks
 
-local locks = {} -- [item GUID] = { bag, slot }: where it was last seen
+local locks = {} -- [item GUID] = { bag, slot, id = item ID }: where it was last seen
 local sell = {}  -- [itemID] = true
 local sellGear = {} -- [item GUID] = { bag, slot }, like locks
 local at = {}    -- [bag] = { [slot] = true }: locks by slot (rebuilt from locks)
@@ -161,7 +164,8 @@ function Marks.ToggleLock(bag, slot)
 	if locks[guid] then
 		locks[guid] = nil
 	else
-		locks[guid] = { bag, slot }
+		local info = API.GetSlotInfo(bag, slot)
+		locks[guid] = { bag, slot, id = info and info.itemID }
 	end
 	Changed()
 end
@@ -250,12 +254,33 @@ local function Readable(bag)
 	return ns.atBank and ns.IsBankLoaded() and ns.IsBankBag(bag)
 end
 
--- (Not until the bags have surely loaded after logging in: a lock is only
--- dropped when its item is gone, and bags still loading look empty.)
+-- (Not until the bags have surely loaded after logging in, nor during a
+-- loading screen: a lock is only dropped when its item is gone, and bags
+-- still loading look empty.)
 local ready = false
 
-local function FollowAll(marks)
-	local any = false
+-- Another stack of itemID in a bag you can see, not locked already: its GUID,
+-- bag and slot.
+local function OtherStack(itemID)
+	local bags = {}
+	for _, bag in ipairs(ns.GetInventoryBagIDs()) do bags[#bags + 1] = bag end
+	if ns.atBank and ns.IsBankLoaded() then
+		for _, bag in ipairs(ns.GetBankBagIDs()) do bags[#bags + 1] = bag end
+	end
+	for _, bag in ipairs(bags) do
+		for slot = 1, API.GetNumSlots(bag) do
+			local info = API.GetSlotInfo(bag, slot)
+			if info and info.itemID == itemID then
+				local guid = GUIDAt(bag, slot)
+				if guid and not locks[guid] then return guid, bag, slot end
+			end
+		end
+	end
+end
+
+-- passOn: locks (a used-up stack's lock goes to another stack of it).
+local function FollowAll(marks, passOn)
+	local any, gone = false, nil
 	for guid, pos in pairs(marks) do
 		local bag, slot = Find(guid)
 		if bag then
@@ -263,21 +288,34 @@ local function FollowAll(marks)
 				pos[1], pos[2] = bag, slot
 				any = true
 			end
+			if passOn and not pos.id then -- (locks from before ids were kept)
+				local info = API.GetSlotInfo(bag, slot)
+				pos.id = info and info.itemID
+			end
 		elseif Readable(pos[1]) and API.GetNumSlots(pos[1]) >= pos[2] then
 			-- Not in any bag, and something else (or nothing) where it was: it's gone.
 			local there = GUIDAt(pos[1], pos[2])
 			if there ~= nil and there ~= guid then
 				marks[guid] = nil
 				any = true
+				if passOn and pos.id and not IsGear(pos.id) then
+					gone = gone or {}
+					gone[#gone + 1] = pos.id
+				end
 			end
 		end
+	end
+	-- (After the loop: adding keys mid-pairs isn't safe.)
+	for _, itemID in ipairs(gone or {}) do
+		local guid, bag, slot = OtherStack(itemID)
+		if guid then marks[guid] = { bag, slot, id = itemID } end
 	end
 	return any
 end
 
 local function Follow()
 	if not ready then return end
-	local a = FollowAll(locks)
+	local a = FollowAll(locks, true)
 	local b = FollowAll(sellGear)
 	local c = FollowAll(pinnedGear)
 	local d = FollowAll(catGear)
@@ -340,4 +378,20 @@ ns.On("PLAYER_LOGIN", function()
 	end)
 end)
 ns.On("BAG_UPDATE_DELAYED", Follow)
+-- A loading screen (a teleport, say): hold still till the bags are back.
+local zoning = 0
+ns.On("PLAYER_LEAVING_WORLD", function()
+	if not ready then return end
+	ready = false
+	zoning = zoning + 1
+end)
+ns.On("PLAYER_ENTERING_WORLD", function()
+	if ready or zoning == 0 then return end -- (logging in: PLAYER_LOGIN's timer)
+	local this = zoning
+	C_Timer.After(3, function()
+		if zoning ~= this then return end
+		ready = true
+		Follow()
+	end)
+end)
 ns.On("BANKFRAME_OPENED", function() C_Timer.After(0.5, Follow) end)
