@@ -18,6 +18,7 @@ ns.TalentBuffs = TalentBuffs
 
 local names = {}      -- talent names to look up (rebuilt when the talents change)
 local builtFrom       -- the Spells.passives list `names` was made from
+local unread = false  -- some talent's text hadn't loaded yet: read again next time
 local up = {}         -- [name] = true while that buff is on you
 local explained = {}  -- [name] = true once /fprocs debug has said it's hidden
 local silent = true   -- the first look in a fight only notes what's already there
@@ -25,11 +26,16 @@ local silent = true   -- the first look in a fight only notes what's already the
 -- Talents that work by chance (their tooltip says so).
 local function Names()
 	local passives = Spells.passives
-	if builtFrom ~= passives then
+	if builtFrom ~= passives or unread then
 		builtFrom = passives
+		unread = false
 		wipe(names)
 		for _, p in ipairs(passives or {}) do
-			if p.talent and Spells.PassiveText(p):find("chance", 1, true) then names[#names + 1] = p end
+			if p.talent then
+				local text = Spells.PassiveText(p)
+				if text == "" then unread = true end
+				if text:find("chance", 1, true) then names[#names + 1] = p end
+			end
 		end
 	end
 	return names
