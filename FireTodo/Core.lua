@@ -1,8 +1,10 @@
 -- FireTodo: a todo list. Each todo has a checkbox; tracked ones also show on
 -- screen (Tracker.lua), like the quest tracker. The list: Window.lua (/todo).
 --
--- FireTodoDB (account-wide): todos = { { id, text, done, tracked } } in
--- order, nextID, windowPoint, trackerPoint, trackerCollapsed.
+-- FireTodoCharDB (per character): todos = { { id, text, done, tracked } } in
+-- order, nextID.
+-- FireTodoDB (account-wide): windowPoint, trackerPoint, trackerCollapsed...
+-- and todos/nextID from before lists were per character, copied to each.
 local ADDON, ns = ...
 
 local Todo = {}
@@ -39,10 +41,10 @@ local function Clean(text)
 	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-function Todo.List() return ns.db.todos end
+function Todo.List() return ns.char.todos end
 
 function Todo.Get(id)
-	for i, t in ipairs(ns.db.todos) do
+	for i, t in ipairs(ns.char.todos) do
 		if t.id == id then return t, i end
 	end
 end
@@ -51,7 +53,7 @@ end
 function Todo.Add(text)
 	text = Clean(text)
 	if text == "" then return nil end
-	local db = ns.db
+	local db = ns.char
 	local t = { id = db.nextID, text = text, tracked = true }
 	db.nextID = db.nextID + 1
 	db.todos[#db.todos + 1] = t
@@ -70,7 +72,7 @@ end
 function Todo.Delete(id)
 	local _, i = Todo.Get(id)
 	if not i then return end
-	table.remove(ns.db.todos, i)
+	table.remove(ns.char.todos, i)
 	Changed()
 end
 
@@ -90,7 +92,7 @@ end
 
 -- To position index in the list (1 = top).
 function Todo.Move(id, index)
-	local list = ns.db.todos
+	local list = ns.char.todos
 	local t, i = Todo.Get(id)
 	if not t then return end
 	table.remove(list, i)
@@ -100,7 +102,7 @@ function Todo.Move(id, index)
 end
 
 function Todo.ClearDone()
-	local list = ns.db.todos
+	local list = ns.char.todos
 	for i = #list, 1, -1 do
 		if list[i].done then table.remove(list, i) end
 	end
@@ -108,7 +110,7 @@ function Todo.ClearDone()
 end
 
 function Todo.AnyDone()
-	for _, t in ipairs(ns.db.todos) do
+	for _, t in ipairs(ns.char.todos) do
 		if t.done then return true end
 	end
 	return false
@@ -169,12 +171,24 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(_, event, name)
 	if event == "ADDON_LOADED" and name == ADDON then
 		FireTodoDB = FireTodoDB or {}
-		local db = FireTodoDB
-		db.todos = db.todos or {}
+		FireTodoCharDB = FireTodoCharDB or {}
+		local db, char = FireTodoDB, FireTodoCharDB
+		-- The old account-wide list (kept in db.todos) is copied to each
+		-- character the first time it logs in.
+		if db.todos and not char.todos then
+			char.todos = {}
+			for i, t in ipairs(db.todos) do
+				local copy = {}
+				for k, v in pairs(t) do copy[k] = v end
+				char.todos[i] = copy
+			end
+			char.nextID = db.nextID
+		end
+		char.todos = char.todos or {}
 		local maxID = 0
-		for _, t in ipairs(db.todos) do maxID = math.max(maxID, t.id or 0) end
-		db.nextID = math.max(db.nextID or 1, maxID + 1)
-		ns.db = db
+		for _, t in ipairs(char.todos) do maxID = math.max(maxID, t.id or 0) end
+		char.nextID = math.max(char.nextID or 1, maxID + 1)
+		ns.db, ns.char = db, char
 	elseif event == "PLAYER_LOGIN" then
 		if ChatFrameUtil and type(ChatFrameUtil.InsertLink) == "function" then
 			hooksecurefunc(ChatFrameUtil, "InsertLink", function(link) ns.SafeCall(InsertLink, link) end)

@@ -5,6 +5,7 @@
 ## Author: Firebelley
 ## Version: 0.1.0
 ## SavedVariables: FireTodoDB
+## SavedVariablesPerCharacter: FireTodoCharDB
 
 FireEditMode.lua
 Core.lua
