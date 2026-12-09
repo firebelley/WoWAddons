@@ -116,8 +116,10 @@ local function Play(line, silent)
 end
 
 function Display.Alert(name, icon, silent)
-	local line = PickLine(name)
-	line.key = name
+	-- (A hidden name can be shown but not compared: it gets a line of its own.)
+	local key = API.IsSecret(name) and {} or name
+	local line = PickLine(key)
+	line.key = key
 	local c = line.content
 	c.text:SetText(name)
 	if icon then
