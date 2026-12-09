@@ -1,4 +1,4 @@
-﻿// Dump: reads the local WoW Forever install.
+// Dump: reads the local WoW Forever install.
 //   Dump db2 <Table> <out.csv>        -> table as CSV (via DBCD + WoWDBDefs)
 //   Dump fdid <outdir> <id> [id...]   -> raw files by FileDataID
 //   Dump fdidlist <outdir> <list.txt> -> raw files, one FileDataID per line
@@ -40,12 +40,39 @@ foreach (var line in File.ReadLines(listfile))
         names[line[(i + 1)..]] = uint.Parse(line[..i]);
 }
 
+// Rows the server sent as hotfixes; new content can arrive this way.
+string hotfixes = Path.Combine(WowDir, "_forever_", "Cache", "ADB", "enUS", "DBCache.bin");
+IDBCDStorage LoadTable(string table)
+{
+    var dbcd = new DBCD.DBCD(new TactDbcProvider(build, names), new FilesystemDBDProvider(defsDir));
+    var storage = dbcd.Load(table, buildName, Locale.EnUS);
+    if (File.Exists(hotfixes)) storage.ApplyingHotfixes(new DBCD.IO.HotfixReader(hotfixes));
+    return storage;
+}
+
+// New content ships encrypted; the server sends the keys (TactKey + TactKeyLookup),
+// and the game keeps them in the hotfix cache. Hand them to TACTSharp so it can decrypt.
+{
+    var lookups = LoadTable("TactKeyLookup");
+    var keyRows = LoadTable("TactKey");
+    int added = 0;
+    foreach (var kv in (IEnumerable<KeyValuePair<int, DBCDRow>>)keyRows)
+    {
+        if (!lookups.TryGetValue(kv.Key, out var lookup)) continue;
+        var nameBytes = ((byte[])lookup["TACTID"]);
+        var key = (byte[])kv.Value["Key"];
+        if (key.All(b => b == 0)) continue;
+        KeyService.SetKey(BitConverter.ToUInt64(nameBytes), key);
+        added++;
+    }
+    Console.Error.WriteLine($"Keys from hotfix cache: {added}");
+}
+
 switch (args[0])
 {
     case "db2":
     {
-        var dbcd = new DBCD.DBCD(new TactDbcProvider(build, names), new FilesystemDBDProvider(defsDir));
-        var storage = dbcd.Load(args[1], buildName, Locale.EnUS);
+        var storage = LoadTable(args[1]);
         var cols = storage.AvailableColumns;
         using var w = new StreamWriter(args[2], false, new UTF8Encoding(false));
         w.WriteLine(string.Join(",", cols));
@@ -55,6 +82,16 @@ switch (args[0])
             w.WriteLine(string.Join(",", cols.Select(c => Cell(row[c]))));
         }
         Console.Error.WriteLine($"{args[1]}: {storage.Count} rows");
+        break;
+    }
+    case "encinfo":
+    {
+        var dbcd = new DBCD.DBCD(new TactDbcProvider(build, names), new FilesystemDBDProvider(defsDir));
+        var storage = dbcd.Load(args[1], buildName, Locale.EnUS);
+        foreach (var kv in storage.GetEncryptedSections())
+            Console.WriteLine($"section key {kv.Key:X16}: {kv.Value} records");
+        foreach (var kv in storage.GetEncryptedIDs())
+            Console.WriteLine($"key {kv.Key:X16}: ids {string.Join(",", kv.Value)}");
         break;
     }
     case "fdid":
