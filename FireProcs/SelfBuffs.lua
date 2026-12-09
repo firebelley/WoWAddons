@@ -528,12 +528,13 @@ local function Lost(name, info, old)
 	end
 	-- Replaced by another buff of yours that appeared at the same moment (or
 	-- that the same spell gives: Touch of Shadow for Burning Wish).
-	-- (Not item buffs: one is never another's alternative.)
+	-- (Not item buffs: one is never another's alternative. Nor tracking: the
+	-- tracking menu has checkboxes, several can be on at once.)
 	local from = Entry(name) and Entry(name).from
-	local isItem = Entry(name) and Entry(name).item
+	local single = Entry(name) and (Entry(name).item or Entry(name).tracking)
 	for other in pairs(present) do
 		local o = Entry(other)
-		if other ~= name and not old[other] and not isItem and not (o and o.item)
+		if other ~= name and not old[other] and not single and not (o and (o.item or o.tracking))
 			and (Spells.WasRecentlyCast(other) or (from and o and o.from == from)) then
 			Link(other, name)
 			return

@@ -159,5 +159,14 @@ ns.On("ADDON_LOADED", function(name)
 		end
 		db.enchantGroupsChecked = true
 	end
+	-- Tracking used to be linked when one went on as another went off (Find
+	-- Herbs with Track Humanoids), but several can be on at once: unlink once.
+	if not db.trackingGroupsChecked then
+		for _, e in pairs(db.selfBuffs) do
+			local g = type(e) == "table" and e.group and db.selfBuffs[e.group]
+			if type(e) == "table" and (e.tracking or (type(g) == "table" and g.tracking)) then e.group = nil end
+		end
+		db.trackingGroupsChecked = true
+	end
 	ns.db = db
 end)
