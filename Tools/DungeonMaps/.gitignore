@@ -1,0 +1,10 @@
+deps/
+raw/
+ex/
+listfile.csv
+dump/bin/
+dump/obj/
+__pycache__/
+*.png
+_want.txt
+cache/

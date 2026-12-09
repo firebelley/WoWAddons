@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: FireDungeonMap
+## Notes: Open the world map in a dungeon to see the whole dungeon. Scroll to zoom, drag to move, right-click to fit.
+## IconTexture: Interface\Icons\INV_Misc_Map_01
+## Author: Firebelley
+## Version: 0.1.0
+
+Data.lua
+Map.lua
