@@ -192,7 +192,7 @@ end
 -- Saved settings
 ---------------------------------------------------------------------------
 -- The game loads nothing at all from a saved file it can't read (one too
--- big: Data.lua "Day ranges"), and the addon would start empty and save
+-- big: "Saving" below), and the addon would start empty and save
 -- that over it. FireAuctionCharDB (saved per character, in its own file)
 -- notes that there were prices, so that's caught and told loudly at login,
 -- while the game's FireAuction.lua.bak still has the last good copy.
@@ -220,11 +220,63 @@ ns.On("PLAYER_LOGOUT", function()
 	FireAuctionCharDB.items = n
 end)
 
+---------------------------------------------------------------------------
+-- Saving: so the saved files never get near that limit, everything kept
+-- in tables is saved packed into text and unpacked at load - the items
+-- (Data.lua "Saving the items"), the archive (Archive.lua "Saving"), and
+-- here the rest of FireAuctionDB but its plain settings:
+--   db.packed = { [key] = text (Data.Encode) }
+-- One that can't be read stays packed, to be saved again as it was.
+---------------------------------------------------------------------------
+local function UnpackRest(db)
+	local packed = db.packed
+	if type(packed) ~= "table" then return end
+	for key, s in pairs(packed) do
+		local ok, v = pcall(ns.Data.Decode, s)
+		if ok then
+			-- (Over one an older version made empty, not knowing it was packed.)
+			db[key], packed[key] = v, nil
+		else
+			ns.ReportError("couldn't read the saved " .. tostring(key) .. ": " .. tostring(v))
+		end
+	end
+	if not next(packed) then db.packed = nil end
+end
+
+local function PackRest(db)
+	local packed = type(db.packed) == "table" and db.packed or {}
+	for key, v in pairs(db) do
+		if type(v) == "table" and key ~= "realms" and key ~= "packed" and packed[key] == nil then
+			local ok, s = pcall(ns.Data.Encode, v)
+			if ok then
+				packed[key], db[key] = s, nil
+			else
+				ns.ReportError("couldn't pack the " .. tostring(key) .. ": " .. tostring(s))
+			end
+		end
+	end
+	db.packed = next(packed) and packed or nil
+end
+
+-- Registered at login, after every file's own: so it runs last, once
+-- nothing else will change them.
+local packing
+ns.On("PLAYER_LOGIN", function()
+	if packing then return end
+	packing = true
+	ns.On("PLAYER_LOGOUT", function()
+		if ns.Archive then ns.SafeCall(ns.Archive.PackForSave) end
+		ns.SafeCall(ns.Data.PackForSave)
+		if ns.db then ns.SafeCall(PackRest, ns.db) end
+	end)
+end)
+
 ns.On("ADDON_LOADED", function(name)
 	if name ~= ADDON then return end
 	ns.SafeCall(CheckLoaded)
 	FireAuctionDB = FireAuctionDB or {}
 	local db = FireAuctionDB
+	UnpackRest(db)
 	-- "Leave one at the seed price" became "leave N under Up to": off stays off.
 	if db.quickBuyLeaveSeed == false and db.quickBuyLeave == nil then db.quickBuyLeave = 0 end
 	db.quickBuyLeaveSeed = nil
@@ -241,6 +293,7 @@ ns.On("ADDON_LOADED", function(name)
 	-- db.suffixNames, db.suffixBonus: what each suffix is called, and its bonus ID in links (Data.lua)
 	db.suffixSamples = nil -- (was for working out how links carry the suffix)
 	ns.db = db
+	ns.Data.UnpackItems(db) -- (saved packed: Data.lua "Saving the items")
 	local moved = ns.MergeBlankRealm and ns.MergeBlankRealm(db)
 	if moved and moved > 0 then ns.Print("prices and sales saved without a realm name were put back under " .. db.realmName .. ".") end
 	ns.SafeCall(ns.Data.DropMixedRecords)

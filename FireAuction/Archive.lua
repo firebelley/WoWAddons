@@ -42,6 +42,7 @@
 -- full, are one string, ";itemID:records;itemID:records..." (Pack). The
 -- game reads a saved file as Lua, which holds at most 2^18 different strings
 -- and numbers; a string per item per day would pass that within months.
+-- When saved, the rest is packed too ("Saving" below).
 local _, ns = ...
 
 local Archive = {}
@@ -149,7 +150,7 @@ end
 -- Loading
 ---------------------------------------------------------------------------
 local db, tried
-local AddEvents, PackOld -- (further down)
+local AddEvents, PackOld, Unpacked -- (further down)
 
 -- The archive, loaded if it isn't yet; nil when FireAuctionHistory can't be
 -- loaded (not installed or disabled).
@@ -166,6 +167,7 @@ function Archive.DB()
 	FireAuctionHistoryDB = type(FireAuctionHistoryDB) == "table" and FireAuctionHistoryDB or {}
 	db = FireAuctionHistoryDB
 	db.houses = db.houses or {}
+	Unpacked(db)
 	-- v1 counted sellers, which the scan doesn't give (always one): its few
 	-- hours of data go.
 	if (db.v or 1) < 2 then
@@ -275,6 +277,80 @@ function PackOld(h, today) -- (declared at the top)
 	for bucket, list in pairs(h.daily or {}) do
 		if type(list) == "table" and bucket < current then h.daily[bucket] = next(list) and Pack(list) or nil end
 	end
+end
+
+---------------------------------------------------------------------------
+-- Saving. Each house's lists are all packed, the ones still being added to
+-- too (they're unpacked again when next added to), and the day so far and
+-- the logs as well (Data.lua "Saving the items"):
+--   house.today = { day, packed = { chunk, ... } } (Data.PackRecords)
+--   packed = { market = text, attempts = text, chars = text } (Data.Encode)
+-- Unpacked when the archive loads. One that can't be read stays packed,
+-- to be saved again as it was.
+---------------------------------------------------------------------------
+local LOGS = { "market", "attempts", "chars" }
+
+function Unpacked(d) -- (declared at the top)
+	local packed = d.packed
+	if type(packed) == "table" then
+		for _, key in ipairs(LOGS) do
+			if type(packed[key]) == "string" then
+				local ok, v = pcall(ns.Data.Decode, packed[key])
+				if ok then
+					d[key], packed[key] = v, nil
+				else
+					ns.ReportError("couldn't read the saved " .. key .. " log: " .. tostring(v))
+				end
+			end
+		end
+		if not next(packed) then d.packed = nil end
+	end
+	for key, h in pairs(d.houses) do
+		local t = h.today
+		if type(t) == "table" and t.packed then
+			local ok, items = pcall(ns.Data.UnpackRecords, t.packed)
+			if ok then
+				t.items, t.packed = items, nil
+			else
+				ns.ReportError("couldn't read " .. tostring(key) .. "'s day so far: " .. tostring(items))
+				h.today = nil
+			end
+		end
+	end
+end
+
+-- Just before the game saves (Init.lua "Saving").
+function Archive.PackForSave()
+	if not db then return end
+	for key, h in pairs(db.houses) do
+		for day, list in pairs(h.ticks or {}) do
+			if type(list) == "table" then h.ticks[day] = next(list) and Pack(list) or nil end
+		end
+		for bucket, list in pairs(h.daily or {}) do
+			if type(list) == "table" then h.daily[bucket] = next(list) and Pack(list) or nil end
+		end
+		local t = h.today
+		if t and t.items then
+			local ok, chunks = pcall(ns.Data.PackRecords, t.items)
+			if ok then
+				t.packed, t.items = chunks, nil
+			else
+				ns.ReportError("couldn't pack " .. tostring(key) .. "'s day so far: " .. tostring(chunks))
+			end
+		end
+	end
+	local packed = type(db.packed) == "table" and db.packed or {}
+	for _, key in ipairs(LOGS) do
+		if db[key] ~= nil and packed[key] == nil then
+			local ok, s = pcall(ns.Data.Encode, db[key])
+			if ok then
+				packed[key], db[key] = s, nil
+			else
+				ns.ReportError("couldn't pack the " .. key .. " log: " .. tostring(s))
+			end
+		end
+	end
+	db.packed = next(packed) and packed or nil
 end
 
 ---------------------------------------------------------------------------

@@ -444,21 +444,256 @@ local function Ranges(rec)
 	return rec.dr
 end
 
--- Packs every item's ranges: just before the game saves.
-function Data.PackForSave()
-	for _, realm in pairs(ns.db and ns.db.realms or {}) do
-		for _, rec in pairs(realm.items or {}) do
-			local dr = rec.dr
-			if dr then
-				local parts = {}
-				for day, v in pairs(dr) do parts[#parts + 1] = day .. ":" .. v end
-				rec.drp = #parts > 0 and table.concat(parts, ";") or nil
-				rec.dr = nil
-			end
+local function PackRanges(items)
+	for _, rec in pairs(items) do
+		local dr = rec.dr
+		if dr then
+			local parts = {}
+			for day, v in pairs(dr) do parts[#parts + 1] = day .. ":" .. v end
+			rec.drp = #parts > 0 and table.concat(parts, ";") or nil
+			rec.dr = nil
 		end
 	end
 end
-ns.On("PLAYER_LOGOUT", function() Data.PackForSave() end)
+
+---------------------------------------------------------------------------
+-- Saving the items. Even with ranges packed, the items' own prices, days
+-- and counts passed 2^18 different numbers on 2026-12-08 and the file
+-- loaded empty again. So at logout each auction house's items are packed
+-- into a few long strings (realm.packed), which cost the file one constant
+-- each, and unpacked at load (Data.UnpackItems, from Init.lua) - nothing
+-- else ever sees them packed.
+--   realm.packed = { chunk, ... }, a chunk = records joined by "|"
+--   a record = key~field=value~field=value...
+--   a value  = a number, 'string, T / F, or {k@v^k@v... (a table of
+--              numbers / strings by number or 'string)
+-- Strings have % | ~ = ^ @ written as %XX.
+---------------------------------------------------------------------------
+local PER_CHUNK = 500 -- (about 150 KB of text each)
+local format, gsub, find, byte, sub, gmatch, match = string.format, string.gsub, string.find, string.byte, string.sub, string.gmatch, string.match
+local floor, tonumber, type, pairs = math.floor, tonumber, type, pairs
+local SPECIAL = "[%%|~=%^@]"
+
+local function Hex(c) return format("%%%02X", byte(c)) end
+local function Unhex(h) return string.char(tonumber(h, 16)) end
+
+local function EncNum(n)
+	if n ~= n or n == math.huge or n == -math.huge then error("can't pack " .. tostring(n)) end
+	if n == floor(n) and n < 2 ^ 53 and n > -2 ^ 53 then return format("%.0f", n) end
+	return format("%.17g", n)
+end
+local function EncStr(s)
+	if find(s, SPECIAL) then s = gsub(s, SPECIAL, Hex) end
+	return "'" .. s
+end
+local function EncKey(k)
+	local t = type(k)
+	if t == "number" then return EncNum(k) end
+	if t == "string" then return EncStr(k) end
+	error("can't pack a " .. t .. " key")
+end
+local function EncPlain(v)
+	local t = type(v)
+	if t == "number" then return EncNum(v) end
+	if t == "string" then return EncStr(v) end
+	error("can't pack a " .. t .. " in a table")
+end
+
+-- One record's text; errors on what it can't hold (so the items are saved
+-- as they are instead).
+local function EncRecord(key, rec, out)
+	local n = #out
+	n = n + 1; out[n] = EncKey(key)
+	for f, v in pairs(rec) do
+		if type(f) ~= "string" or not find(f, "^[%a_][%w_]*$") then error("can't pack field " .. tostring(f)) end
+		n = n + 1; out[n] = "~"
+		n = n + 1; out[n] = f
+		n = n + 1; out[n] = "="
+		local t = type(v)
+		if t == "number" then
+			n = n + 1; out[n] = EncNum(v)
+		elseif t == "string" then
+			n = n + 1; out[n] = EncStr(v)
+		elseif t == "boolean" then
+			n = n + 1; out[n] = v and "T" or "F"
+		elseif t == "table" then
+			n = n + 1; out[n] = "{"
+			local first = true
+			for k, x in pairs(v) do
+				if not first then n = n + 1; out[n] = "^" end
+				first = false
+				n = n + 1; out[n] = EncKey(k)
+				n = n + 1; out[n] = "@"
+				n = n + 1; out[n] = EncPlain(x)
+			end
+		else
+			error("can't pack a " .. t)
+		end
+	end
+end
+
+local function PackItems(items)
+	local chunks, out, count = {}, {}, 0
+	for key, rec in pairs(items) do
+		if count > 0 then out[#out + 1] = "|" end
+		EncRecord(key, rec, out)
+		count = count + 1
+		if count == PER_CHUNK then
+			chunks[#chunks + 1] = table.concat(out)
+			out, count = {}, 0
+		end
+	end
+	if count > 0 then chunks[#chunks + 1] = table.concat(out) end
+	return chunks
+end
+
+local function DecStr(s)
+	s = sub(s, 2)
+	if find(s, "%", 1, true) then s = gsub(s, "%%(%x%x)", Unhex) end
+	return s
+end
+local function DecPlain(s)
+	return tonumber(s) or DecStr(s)
+end
+
+local function UnpackChunk(chunk, items)
+	for rec in gmatch(chunk, "[^|]+") do
+		local key, rest = match(rec, "^([^~]*)(.*)$")
+		local t = {}
+		for f, v in gmatch(rest, "~([^~=]+)=([^~]*)") do
+			local c = byte(v, 1)
+			if c == 123 then -- {
+				local tab = {}
+				for k, x in gmatch(sub(v, 2), "([^%^@]+)@([^%^]*)") do
+					tab[tonumber(k) or DecStr(k)] = tonumber(x) or DecStr(x)
+				end
+				t[f] = tab
+			elseif c == 39 then -- '
+				t[f] = DecStr(v)
+			elseif v == "T" then
+				t[f] = true
+			elseif v == "F" then
+				t[f] = false
+			else
+				t[f] = tonumber(v) or error("bad number " .. v)
+			end
+		end
+		items[DecPlain(key)] = t
+	end
+end
+
+-- The same for any { [key] = record } (Archive.lua's day so far).
+Data.PackRecords = PackItems
+function Data.UnpackRecords(chunks, into)
+	into = into or {}
+	for _, chunk in ipairs(chunks) do UnpackChunk(chunk, into) end
+	return into
+end
+
+-- Any value (tables nested as deep as they go) as one string, and back:
+-- for logs too varied for the record form (Archive.lua). A table is
+-- {key=value^key=value...}; numbers, 'strings and T / F as above, strings
+-- also with { } escaped.
+local ANY_SPECIAL = "[%%|~=%^@{}]"
+local function Encode(v, out)
+	local t = type(v)
+	if t == "table" then
+		out[#out + 1] = "{"
+		local first = true
+		for k, x in pairs(v) do
+			if not first then out[#out + 1] = "^" end
+			first = false
+			local kt = type(k)
+			if kt == "number" then out[#out + 1] = EncNum(k)
+			elseif kt == "string" then out[#out + 1] = "'" .. (find(k, ANY_SPECIAL) and gsub(k, ANY_SPECIAL, Hex) or k)
+			else error("can't pack a " .. kt .. " key") end
+			out[#out + 1] = "="
+			Encode(x, out)
+		end
+		out[#out + 1] = "}"
+	elseif t == "number" then out[#out + 1] = EncNum(v)
+	elseif t == "string" then out[#out + 1] = "'" .. (find(v, ANY_SPECIAL) and gsub(v, ANY_SPECIAL, Hex) or v)
+	elseif t == "boolean" then out[#out + 1] = v and "T" or "F"
+	else error("can't pack a " .. t) end
+end
+
+local function Decode(s, pos)
+	if byte(s, pos) == 123 then -- {
+		local t = {}
+		pos = pos + 1
+		if byte(s, pos) == 125 then return t, pos + 1 end
+		while true do
+			local k, v
+			k, pos = Decode(s, pos)
+			if byte(s, pos) ~= 61 then error("bad packed table at " .. pos) end -- =
+			v, pos = Decode(s, pos + 1)
+			t[k] = v
+			local c = byte(s, pos)
+			pos = pos + 1
+			if c == 125 then return t, pos end -- }
+			if c ~= 94 then error("bad packed table at " .. (pos - 1)) end -- ^
+		end
+	end
+	local _, last = find(s, "^[^=%^{}]*", pos)
+	local tok = sub(s, pos, last)
+	local c = byte(tok, 1)
+	local v
+	if c == 39 then v = DecStr(tok)
+	elseif tok == "T" then v = true
+	elseif tok == "F" then v = false
+	else v = tonumber(tok) or error("bad packed value at " .. pos) end
+	return v, last + 1
+end
+
+function Data.Encode(v)
+	local out = {}
+	Encode(v, out)
+	return table.concat(out)
+end
+function Data.Decode(s)
+	local v, pos = Decode(s, 1)
+	if pos ~= #s + 1 then error("bad packed value: " .. (#s + 1 - pos) .. " characters left over") end
+	return v
+end
+
+-- At load (Init.lua, before anything reads the items). A chunk that can't
+-- be read stays in realm.packed, to be saved again as it was.
+function Data.UnpackItems(db)
+	for name, realm in pairs(db.realms or {}) do
+		local packed = realm.packed
+		if type(packed) == "table" then
+			realm.items = type(realm.items) == "table" and realm.items or {}
+			local kept = {}
+			for _, chunk in ipairs(packed) do
+				local ok, err = pcall(UnpackChunk, chunk, realm.items)
+				if not ok then
+					kept[#kept + 1] = chunk
+					ns.ReportError("couldn't read some saved prices for " .. tostring(name) .. ": " .. tostring(err))
+				end
+			end
+			realm.packed = #kept > 0 and kept or nil
+		end
+	end
+end
+
+-- Just before the game saves (Init.lua "Saving").
+function Data.PackForSave()
+	for name, realm in pairs(ns.db and ns.db.realms or {}) do
+		local items = realm.items or {}
+		PackRanges(items)
+		local ok, chunks = pcall(PackItems, items)
+		if ok then
+			-- (Any left unread at load go first: the newer records win.)
+			local all = {}
+			for _, chunk in ipairs(realm.packed or {}) do all[#all + 1] = chunk end
+			for _, chunk in ipairs(chunks) do all[#all + 1] = chunk end
+			realm.packed = #all > 0 and all or nil
+			realm.items = {}
+		else
+			ns.ReportError("couldn't pack " .. tostring(name) .. "'s prices: " .. tostring(chunks))
+		end
+	end
+end
 
 -- The day's range: lowest and highest market price, fewest and most listed
 -- (listed ones nil when not known); nil without one.
