@@ -13,6 +13,11 @@ const string Product = "wowf";
 string defsDir = Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\deps\WoWDBDefs\definitions");
 string listfile = Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\listfile.csv");
 
+// TACTSharp caches downloads under the working directory: keep one cache in the tool folder.
+int[] pathArgs = args[0] switch { "db2" => [2], "fdid" => [1], "fdidlist" => [1, 2], _ => [] };
+foreach (int i in pathArgs) args[i] = Path.GetFullPath(args[i]);
+Directory.SetCurrentDirectory(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..")));
+
 var build = new BuildInstance();
 build.Settings.Product = Product;
 build.Settings.BaseDir = WowDir;
