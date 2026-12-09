@@ -346,12 +346,18 @@ end
 -- Hooks
 -------------------------------------------------------------------------------
 local function InstallHooks()
+	-- Lines Blizzard faded out (2 min) all show while the mouse is over the
+	-- chat, and none fade then; on leaving they get a fresh 2 minutes.
+	-- SetFading/ResetAllFadeTimes are the message frame's addon-safe methods.
 	Hook("FCF_FadeInChatFrame", function(cf)
 		Update(cf)
-		-- Faded-out lines come back while the mouse is over the chat.
+		if cf.SetFading then cf:SetFading(false) end
+	end)
+	Hook("FCF_FadeOutChatFrame", function(cf)
+		Update(cf)
+		if cf.SetFading then cf:SetFading(true) end
 		if cf.ResetAllFadeTimes then cf:ResetAllFadeTimes() end
 	end)
-	Hook("FCF_FadeOutChatFrame", function(cf) Update(cf) end)
 	Hook("FCF_StartAlertFlash", function(cf) Update(cf) end)
 	Hook("FCF_StopAlertFlash", function(cf) Update(cf) end)
 	Hook("FCFTab_UpdateColors", ColorTab)
@@ -387,4 +393,37 @@ end)
 
 SLASH_FIRECHAT1 = "/fchat"
 SLASH_FIRECHAT2 = "/firechat"
-SlashCmdList.FIRECHAT = function() ns.Options.Open() end
+-- /fchat debug: where the message lines of the selected window sit.
+local function R(region)
+	if not region then return "nil" end
+	local b, t, l, r = region:GetBottom(), region:GetTop(), region:GetLeft(), region:GetRight()
+	if not b then return "norect" end
+	return ("%d-%d x%d-%d"):format(b, t, l, r)
+end
+
+local function Debug()
+	local f = (FCFDock_GetSelectedWindow and GENERAL_CHAT_DOCK and FCFDock_GetSelectedWindow(GENERAL_CHAT_DOCK)) or DEFAULT_CHAT_FRAME
+	local out = {}
+	local c = f.FontStringContainer
+	out[#out + 1] = ("%s frame %s | box %s | clip %s"):format(f:GetName() or "?", R(f), R(c),
+		tostring((c and c.DoesClipChildren and c:DoesClipChildren())))
+	local first = f.visibleLines and f.visibleLines[1]
+	out[#out + 1] = ("slots %d lineH %.1f spacing %s font %s/%s scroll %s fading %s msgs %d"):format(
+		f.visibleLines and #f.visibleLines or -1, first and first:GetLineHeight() or -1, tostring((f:GetSpacing())),
+		tostring(select(2, f:GetFont())), tostring(select(3, f:GetFont())), tostring((f.GetScrollOffset and f:GetScrollOffset())),
+		tostring((f.GetFading and f:GetFading())), f:GetNumMessages() or -1)
+	local now = GetTime()
+	for i, l in ipairs(f.visibleLines or {}) do
+		local m = l.messageInfo
+		local textOK = m and not (issecretvalue and issecretvalue(m.message))
+		out[#out + 1] = ("%d %s a%.2f %s h%.0f age %s len %s vis %s"):format(i, l:IsShown() and "shown" or "HIDDEN",
+			l:GetAlpha(), R(l), l:GetHeight() or -1, m and ("%.0f"):format(now - m.timestamp) or "-",
+			textOK and tostring(#m.message) or (m and "secret" or "-"), tostring((l:IsVisible())))
+	end
+	for _, line in ipairs(out) do print(line) end
+end
+
+SlashCmdList.FIRECHAT = function(msg)
+	if msg and msg:lower():match("^%s*debug") then Debug() return end
+	ns.Options.Open()
+end
