@@ -215,28 +215,24 @@ ns.On("PLAYER_REGEN_ENABLED", function()
 	end
 end)
 
--- The game's red debuff border (the art is 40 wide around a 30-wide icon).
+-- The game's buff icons are 30 wide. The red debuff border is drawn tight
+-- around them (34 wide; the game's own 40 leaves a dark gap).
+local BUFF_ICON, BUFF_BORDER = 30, 34
 local DEBUFF_BORDER = "ui-debuff-border-default-noicon"
-local BORDER_RATIO = 40 / 30
 
 -- buffStyle: drawn like the game's own buff icons (for the buff frame): the
--- whole icon art, the game's red debuff border. Otherwise: a cropped icon in a
--- plain red frame.
+-- whole icon art, the game's red debuff border, at the game's sizes (scaled
+-- to match the buff frame's icons). Otherwise: a cropped icon in a plain red
+-- frame.
 local function CreateMissingButton(parent, buffStyle)
 	local b = CreateFrame("Frame", nil, parent or missingRow)
-	b:SetSize(AURA_SIZE, AURA_SIZE)
+	b:SetSize(buffStyle and BUFF_ICON or AURA_SIZE, buffStyle and BUFF_ICON or AURA_SIZE)
 	local border
 	if buffStyle then
 		border = b:CreateTexture(nil, "OVERLAY")
 		if border.SetAtlas and pcall(border.SetAtlas, border, DEBUFF_BORDER) and border:GetAtlas() then
 			border:SetPoint("CENTER")
-			border:SetSize(AURA_SIZE * BORDER_RATIO, AURA_SIZE * BORDER_RATIO)
-			b:SetScript("OnSizeChanged", function(_, w, h)
-				-- (Over the buff frame in combat the size is hidden from
-				-- addons: keep the last one, buff slots don't change size.)
-				if API.IsSecret(w) or API.IsSecret(h) then return end
-				border:SetSize(w * BORDER_RATIO, h * BORDER_RATIO)
-			end)
+			border:SetSize(BUFF_BORDER, BUFF_BORDER)
 		else
 			border:Hide()
 			border = nil -- (no such art here: the plain frame below)
@@ -343,9 +339,13 @@ function Display.SetMissing(list)
 				inBuffs[i] = b
 			end
 			b:SetFrameLevel(BuffFrame:GetFrameLevel() + 10)
+			-- Same scale as the slot (Edit Mode's icon size scales each
+			-- one), so the icon and border match the real buffs'. (If the
+			-- game hides the scale in combat, the last one is kept.)
+			local s, ui = slots[i]:GetEffectiveScale(), UIParent:GetEffectiveScale()
+			if not API.IsSecret(s) and not API.IsSecret(ui) and s > 0 and ui > 0 then b:SetScale(s / ui) end
 			b:ClearAllPoints()
-			b:SetPoint("TOPLEFT", slots[i].Icon, "TOPLEFT")
-			b:SetPoint("BOTTOMRIGHT", slots[i].Icon, "BOTTOMRIGHT")
+			b:SetPoint("CENTER", slots[i].Icon, "CENTER")
 			Fill(b, list[i])
 			used = i
 		end
