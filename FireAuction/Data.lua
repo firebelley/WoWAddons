@@ -462,7 +462,8 @@ end
 -- loaded empty again. So at logout each auction house's items are packed
 -- into a few long strings (realm.packed), which cost the file one constant
 -- each, and unpacked at load (Data.UnpackItems, from Init.lua) - nothing
--- else ever sees them packed.
+-- else ever sees them packed. Two forms: the fast one (see "Fast form"
+-- below) when the game has it, else this text one:
 --   realm.packed = { chunk, ... }, a chunk = records joined by "|"
 --   a record = key~field=value~field=value...
 --   a value  = a number, 'string, T / F, or {k@v^k@v... (a table of
@@ -532,7 +533,24 @@ local function EncRecord(key, rec, out)
 	end
 end
 
+local ToFast, IsFast, FromFast -- ("Fast form", below)
+local fastOK = false
+local FAST_RECORDS = 5000 -- per fast chunk (about 1.5 MB)
+
 local function PackItems(items)
+	if fastOK then
+		local chunks, part, count = {}, {}, 0
+		for key, rec in pairs(items) do
+			part[key] = rec
+			count = count + 1
+			if count == FAST_RECORDS then
+				chunks[#chunks + 1] = ToFast(part)
+				part, count = {}, 0
+			end
+		end
+		if count > 0 then chunks[#chunks + 1] = ToFast(part) end
+		return chunks
+	end
 	local chunks, out, count = {}, {}, 0
 	for key, rec in pairs(items) do
 		if count > 0 then out[#out + 1] = "|" end
@@ -557,6 +575,12 @@ local function DecPlain(s)
 end
 
 local function UnpackChunk(chunk, items)
+	if IsFast(chunk) then
+		local t = FromFast(chunk)
+		if type(t) ~= "table" then error("not a table") end
+		for key, rec in pairs(t) do items[key] = rec end
+		return
+	end
 	for rec in gmatch(chunk, "[^|]+") do
 		local key, rest = match(rec, "^([^~]*)(.*)$")
 		local t = {}
@@ -654,6 +678,101 @@ function Data.Decode(s)
 	local v, pos = Decode(s, 1)
 	if pos ~= #s + 1 then error("bad packed value: " .. (#s + 1 - pos) .. " characters left over") end
 	return v
+end
+
+---------------------------------------------------------------------------
+-- Fast form: the game's own C_EncodingUtil does it in C, tens of times
+-- quicker than the text form - CBOR, then Base64 so it's plain text:
+--   "C1:" .. base64
+-- Saved this way only once Data.CheckFast has seen it give back exactly
+-- what it was given on this client; read whichever form it finds.
+---------------------------------------------------------------------------
+local EU = C_EncodingUtil
+local HAVE_FAST = EU and EU.SerializeCBOR and EU.DeserializeCBOR and EU.EncodeBase64 and EU.DecodeBase64 and true
+
+function ToFast(v) -- (declared above)
+	local cbor = EU.SerializeCBOR(v)
+	local text = cbor and EU.EncodeBase64(cbor)
+	if not text then error("couldn't pack") end
+	return "C1:" .. text
+end
+function IsFast(s) -- (declared above)
+	local a, b, c = byte(s, 1, 3)
+	return a == 67 and b == 49 and c == 58 -- C1:
+end
+function FromFast(s) -- (declared above)
+	if not HAVE_FAST then error("this client can't read the fast form") end
+	local cbor = EU.DecodeBase64(sub(s, 4))
+	if not cbor then error("couldn't unpack") end
+	local v = EU.DeserializeCBOR(cbor)
+	if v == nil then error("couldn't unpack") end
+	return v
+end
+
+-- Any value as one string, in whichever form saves quicker; and back.
+function Data.Pack(v)
+	if fastOK then return ToFast(v) end
+	return Data.Encode(v)
+end
+function Data.Unpack(s)
+	if IsFast(s) then return FromFast(s) end
+	return Data.Decode(s)
+end
+
+local function Same(a, b)
+	if a == b then return true end
+	if type(a) ~= "table" or type(b) ~= "table" then return false end
+	for k, v in pairs(a) do
+		if not Same(v, b[k]) then return false end
+	end
+	for k in pairs(b) do
+		if a[k] == nil then return false end
+	end
+	return true
+end
+
+-- Whether the fast form gives back exactly what it's given: tried on the
+-- awkward cases and samples of the real data, once per client build (at
+-- login, Init.lua): db.fastCheck = { build, ok }.
+function Data.CheckFast()
+	local db = ns.db
+	if not (HAVE_FAST and db) then fastOK = false return end
+	local version, build = GetBuildInfo()
+	build = tostring(version) .. "." .. tostring(build)
+	local check = db.fastCheck
+	if type(check) == "table" and check.build == build then
+		fastOK = check.ok == true
+		return
+	end
+	local bytes = {}
+	for i = 0, 255 do bytes[#bytes + 1] = string.char(i) end
+	local sample = {
+		odd = {
+			bytes = table.concat(bytes), empty = "", long = string.rep("ab", 50000),
+			int = 2 ^ 53 - 1, neg = -123456789012, frac = 0.1, third = 1 / 3, zero = 0,
+			yes = true, no = false, none = {},
+			gaps = { 1, nil, 3, nil, nil, 6 }, gapStart = { nil, "b" }, mixed = { 1, 2, x = 3, [10] = 4 },
+			keys = { [-1] = "a", [0] = "b", [2 ^ 40] = "c", ["1"] = "d", [1] = "e" },
+			deep = { { { { { { 1 } } } } } },
+		},
+		items = {},
+	}
+	for _, realm in pairs(db.realms or {}) do
+		local n = 0
+		for key, rec in pairs(realm.items or {}) do
+			sample.items[key] = rec
+			n = n + 1
+			if n >= 1000 then break end
+		end
+	end
+	for key, v in pairs(db) do
+		if type(v) == "table" and key ~= "realms" then sample[key] = v end
+	end
+	local ok, back = pcall(function() return FromFast(ToFast(sample)) end)
+	ok = ok and Same(sample, back) or false
+	db.fastCheck = { build = build, ok = ok }
+	fastOK = ok
+	if not ok then ns.Debug("fast saving off: the game's CBOR didn't give back the same") end
 end
 
 -- At load (Init.lua, before anything reads the items). A chunk that can't

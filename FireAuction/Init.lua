@@ -225,14 +225,14 @@ end)
 -- in tables is saved packed into text and unpacked at load - the items
 -- (Data.lua "Saving the items"), the archive (Archive.lua "Saving"), and
 -- here the rest of FireAuctionDB but its plain settings:
---   db.packed = { [key] = text (Data.Encode) }
+--   db.packed = { [key] = text (Data.Pack) }
 -- One that can't be read stays packed, to be saved again as it was.
 ---------------------------------------------------------------------------
 local function UnpackRest(db)
 	local packed = db.packed
 	if type(packed) ~= "table" then return end
 	for key, s in pairs(packed) do
-		local ok, v = pcall(ns.Data.Decode, s)
+		local ok, v = pcall(ns.Data.Unpack, s)
 		if ok then
 			-- (Over one an older version made empty, not knowing it was packed.)
 			db[key], packed[key] = v, nil
@@ -247,7 +247,7 @@ local function PackRest(db)
 	local packed = type(db.packed) == "table" and db.packed or {}
 	for key, v in pairs(db) do
 		if type(v) == "table" and key ~= "realms" and key ~= "packed" and packed[key] == nil then
-			local ok, s = pcall(ns.Data.Encode, v)
+			local ok, s = pcall(ns.Data.Pack, v)
 			if ok then
 				packed[key], db[key] = s, nil
 			else
@@ -264,10 +264,15 @@ local packing
 ns.On("PLAYER_LOGIN", function()
 	if packing then return end
 	packing = true
+	ns.SafeCall(ns.Data.CheckFast)
 	ns.On("PLAYER_LOGOUT", function()
+		local t0 = debugprofilestop()
 		if ns.Archive then ns.SafeCall(ns.Archive.PackForSave) end
 		ns.SafeCall(ns.Data.PackForSave)
-		if ns.db then ns.SafeCall(PackRest, ns.db) end
+		if ns.db then
+			ns.SafeCall(PackRest, ns.db)
+			ns.db.packMs = math.floor(debugprofilestop() - t0 + 0.5) -- (how long saving took, for checking)
+		end
 	end)
 end)
 
@@ -276,6 +281,7 @@ ns.On("ADDON_LOADED", function(name)
 	ns.SafeCall(CheckLoaded)
 	FireAuctionDB = FireAuctionDB or {}
 	local db = FireAuctionDB
+	local t0 = debugprofilestop()
 	UnpackRest(db)
 	-- "Leave one at the seed price" became "leave N under Up to": off stays off.
 	if db.quickBuyLeaveSeed == false and db.quickBuyLeave == nil then db.quickBuyLeave = 0 end
@@ -294,6 +300,7 @@ ns.On("ADDON_LOADED", function(name)
 	db.suffixSamples = nil -- (was for working out how links carry the suffix)
 	ns.db = db
 	ns.Data.UnpackItems(db) -- (saved packed: Data.lua "Saving the items")
+	db.unpackMs = math.floor(debugprofilestop() - t0 + 0.5) -- (how long loading took, for checking)
 	local moved = ns.MergeBlankRealm and ns.MergeBlankRealm(db)
 	if moved and moved > 0 then ns.Print("prices and sales saved without a realm name were put back under " .. db.realmName .. ".") end
 	ns.SafeCall(ns.Data.DropMixedRecords)

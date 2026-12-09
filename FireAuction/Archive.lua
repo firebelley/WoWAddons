@@ -167,7 +167,9 @@ function Archive.DB()
 	FireAuctionHistoryDB = type(FireAuctionHistoryDB) == "table" and FireAuctionHistoryDB or {}
 	db = FireAuctionHistoryDB
 	db.houses = db.houses or {}
+	local t0 = debugprofilestop()
 	Unpacked(db)
+	db.unpackMs = math.floor(debugprofilestop() - t0 + 0.5) -- (for checking)
 	-- v1 counted sellers, which the scan doesn't give (always one): its few
 	-- hours of data go.
 	if (db.v or 1) < 2 then
@@ -284,7 +286,7 @@ end
 -- too (they're unpacked again when next added to), and the day so far and
 -- the logs as well (Data.lua "Saving the items"):
 --   house.today = { day, packed = { chunk, ... } } (Data.PackRecords)
---   packed = { market = text, attempts = text, chars = text } (Data.Encode)
+--   packed = { market = text, attempts = text, chars = text } (Data.Pack)
 -- Unpacked when the archive loads. One that can't be read stays packed,
 -- to be saved again as it was.
 ---------------------------------------------------------------------------
@@ -295,7 +297,7 @@ function Unpacked(d) -- (declared at the top)
 	if type(packed) == "table" then
 		for _, key in ipairs(LOGS) do
 			if type(packed[key]) == "string" then
-				local ok, v = pcall(ns.Data.Decode, packed[key])
+				local ok, v = pcall(ns.Data.Unpack, packed[key])
 				if ok then
 					d[key], packed[key] = v, nil
 				else
@@ -342,7 +344,7 @@ function Archive.PackForSave()
 	local packed = type(db.packed) == "table" and db.packed or {}
 	for _, key in ipairs(LOGS) do
 		if db[key] ~= nil and packed[key] == nil then
-			local ok, s = pcall(ns.Data.Encode, db[key])
+			local ok, s = pcall(ns.Data.Pack, db[key])
 			if ok then
 				packed[key], db[key] = s, nil
 			else
