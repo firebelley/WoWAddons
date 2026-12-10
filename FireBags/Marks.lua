@@ -10,6 +10,8 @@
 -- A locked stack that's used up or merged away passes its lock to another
 -- stack of the same item, if you have one (reagents: the game may take from
 -- the locked stack first).
+-- With All Items grouped by category, a lock keeps the item's place in its
+-- category instead of its slot (Sort.lua); moving it by hand sets a new one.
 -- Junk marks on gear (weapons, armor) work the same way: that one piece, not
 -- the next copy you pick up. On anything else they're by item ID, so every
 -- copy of it is sold.
@@ -134,6 +136,14 @@ function GUIDAt(bag, slot)
 	if C_Item.DoesItemExist and not C_Item.DoesItemExist(loc) then return false end
 	local ok, guid = pcall(C_Item.GetItemGUID, loc)
 	if ok and type(guid) == "string" and not (issecretvalue and issecretvalue(guid)) then return guid end
+end
+
+Marks.GUIDAt = GUIDAt
+
+-- An item's lock (by GUID): { bag, slot, id, cat, at } or nil. cat, at: its
+-- place in its category when All Items is grouped (Sort.lua keeps it there).
+function Marks.LockOf(guid)
+	return locks[guid]
 end
 
 -- Where an item is now (bag, slot), or nil if not in a bag you can see.
@@ -287,6 +297,8 @@ local function FollowAll(marks, passOn)
 			if bag ~= pos[1] or slot ~= pos[2] then
 				pos[1], pos[2] = bag, slot
 				any = true
+				-- Moved by hand: its place in its category is where it's put.
+				if passOn and not ns.SortMoving() then pos.at = nil end
 			end
 			if passOn and not pos.id then -- (locks from before ids were kept)
 				local info = API.GetSlotInfo(bag, slot)

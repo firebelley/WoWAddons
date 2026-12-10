@@ -13,6 +13,12 @@
 --   * When a special bag is full, it's only sorted within itself.
 -- Locked items (Marks.lua) stay put.
 --
+-- With All Items grouped by category (Categories.lua), the main bags go by
+-- category instead: General, then each category in the list's order, then
+-- the empty slots, then Junk - so the view is the bags, split up. A locked
+-- item there keeps its place within its category (3rd in Consumable, say;
+-- last if the category has fewer now) rather than its slot.
+--
 -- Blizzard's own sort is never used: it can't leave locked items alone, and
 -- one sorter means the same order every time.
 local _, ns = ...
@@ -71,6 +77,7 @@ local function MakeRecord(info)
 
 	return {
 		link = link,
+		real = link, -- (link may be told apart: a locked stack, a category...)
 		id = info.itemID or 0,
 		count = info.stackCount or 1,
 		quality = info.quality or quality or 1,
@@ -177,20 +184,26 @@ end
 local function SlotKey(s) return s[1] .. ":" .. s[2] end
 
 -- Each group is { key = section key, slots = { {bag, slot}, ... } }.
--- Locked slots (Marks.lua) are left out, so nothing moves into or out of them.
-local function BuildGroups(sections)
+-- Locked slots (Marks.lua) are left out, so nothing moves into or out of them
+-- - except in the main bags when they're grouped by category (where: "bags"
+-- or "bank"; group.byCategory), where locked items keep their place in their
+-- category instead.
+local function BuildGroups(sections, where)
+	local grouped = where and ns.Categories.Grouped(where)
 	local groups = {}
 	for _, section in ipairs(sections) do
 		if section.key ~= "keyring" then
+			local byCategory = grouped and section.family == 0 or false
 			local slots = {}
 			for _, entry in ipairs(section.bags) do
 				for slot = 1, entry.numSlots do
-					if not ns.Marks.IsLocked(entry.bag, slot) then
+					if byCategory or not ns.Marks.IsLocked(entry.bag, slot) then
 						table.insert(slots, { entry.bag, slot })
 					end
 				end
 			end
-			table.insert(groups, { key = section.key, family = section.family, slots = slots })
+			table.insert(groups, { key = section.key, family = section.family, slots = slots,
+				byCategory = byCategory, where = where })
 		end
 	end
 	return groups
@@ -249,6 +262,29 @@ local function MarkedGear(r)
 	return m
 end
 
+-- In a group sorted by category: the slot's item told apart by its category
+-- (as the view has it: Categories.lua), and a locked one by itself (its GUID),
+-- with r.cat and r.lock (Marks.lua's lock: .cat, .at its place).
+local function InCategory(r, group, bag, slot, info)
+	local Cat = ns.Categories
+	local junk = (info.quality == 0 or ns.Marks.IsForSale(r.id, bag, slot)) and not info.hasNoValue
+	local cat = junk and Cat.JUNK or Cat.Of(r.id, group.where, bag, slot)
+	local guid = ns.Marks.GUIDAt(bag, slot)
+	local lock = guid and not junk and ns.Marks.LockOf(guid)
+	local key = lock and guid or cat
+	local variants = rawget(r, "variants") -- (r's own: r may be a MarkedGear)
+	if not variants then
+		variants = {}
+		r.variants = variants
+	end
+	local v = variants[key]
+	if not v then
+		v = setmetatable({ link = r.link .. "#" .. key, cat = cat, lock = lock or nil }, { __index = r })
+		variants[key] = v
+	end
+	return v
+end
+
 -- Reads every slot of every group. Returns nil if anything is still locked or
 -- not loaded yet (so the caller waits), "hidden" if the game hides what's in
 -- a slot (as it may in combat); else true and whether anything changed since
@@ -268,6 +304,7 @@ local function ReadGroups(groups)
 				if (r.classID == 2 or r.classID == 4) and ns.Marks.IsForSale(r.id, s[1], s[2]) then
 					r = MarkedGear(r)
 				end
+				if group.byCategory then r = InCategory(r, group, s[1], s[2], info) end
 				items[i] = r
 			else
 				items[i] = false
@@ -336,7 +373,7 @@ local function FillSpecialBag(state, main, special)
 	for si, s in ipairs(special.items) do
 		if s and s.maxStack and s.count < s.maxStack then
 			for mi, m in ipairs(main.items) do
-				if m and m.link == s.link and not IsJunk(m) and not state.failed[m.link] then
+				if m and m.link == s.link and not m.lock and not IsJunk(m) and not state.failed[m.link] then
 					state:Track(main.slots[mi], m)
 					Move(main.slots[mi], special.slots[si])
 					return true
@@ -354,7 +391,7 @@ local function FillSpecialBag(state, main, special)
 
 	local best, bestIndex
 	for mi, m in ipairs(main.items) do
-		if m and Accepts(special, m) and not IsJunk(m) and not state.failed[m.link]
+		if m and not m.lock and Accepts(special, m) and not IsJunk(m) and not state.failed[m.link]
 			and (not best or CompareRarity(m, best)) then
 			best, bestIndex = m, mi
 		end
@@ -366,9 +403,88 @@ local function FillSpecialBag(state, main, special)
 	return true
 end
 
+-- The categories' order in a window: [id] = n (General first, Junk last).
+local function CategoryOrder(where)
+	local Cat = ns.Categories
+	local order, n = { [Cat.GENERAL] = 0 }, 0
+	for _, c in ipairs(ns.db.categories) do
+		if c[where] then
+			n = n + 1
+			order[c.id] = n
+		end
+	end
+	order[Cat.JUNK] = n + 1
+	return order
+end
+
+-- Locked items' places in their categories (lock.cat, lock.at: 3rd in
+-- Consumable...), as the view shows them now: for new locks, and ones whose
+-- item has changed category or been moved by hand (Marks.lua forgets .at).
+-- Once, before a sort's first move.
+local function TakePlaces(groups)
+	for _, group in ipairs(groups) do
+		if group.byCategory then
+			local count = {}
+			for _, r in ipairs(group.items) do
+				if r then
+					count[r.cat] = (count[r.cat] or 0) + 1
+					local lock = r.lock
+					if lock and (lock.cat ~= r.cat or not lock.at) then
+						lock.cat, lock.at = r.cat, count[r.cat]
+					end
+				end
+			end
+		end
+	end
+end
+
+-- By category (group.byCategory): each in the list's order, sorted, with its
+-- locked items at their places; then empty slots; Junk from the last slot back.
+local function CategoryLayout(items, n, where)
+	local order = CategoryOrder(where)
+	local junkId = ns.Categories.JUNK
+	local byCat, locked, junk = {}, {}, {}
+	for _, r in ipairs(items) do
+		if r then
+			if r.cat == junkId then
+				junk[#junk + 1] = r
+			else
+				local c = order[r.cat] and r.cat or ns.Categories.GENERAL
+				local list = r.lock and locked or byCat
+				list[c] = list[c] or {}
+				table.insert(list[c], r)
+			end
+		end
+	end
+	local cats = {}
+	for c in pairs(byCat) do cats[#cats + 1] = c end
+	for c in pairs(locked) do if not byCat[c] then cats[#cats + 1] = c end end
+	table.sort(cats, function(a, b) return order[a] < order[b] end)
+
+	local desired = {}
+	for _, c in ipairs(cats) do
+		local list = byCat[c] or {}
+		table.sort(list, Compare)
+		local pinned = locked[c] or {}
+		table.sort(pinned, function(a, b)
+			if a.lock.at ~= b.lock.at then return (a.lock.at or 0) < (b.lock.at or 0) end
+			return a.link < b.link
+		end)
+		for _, r in ipairs(pinned) do
+			table.insert(list, math.min(r.lock.at or #list + 1, #list + 1), r)
+		end
+		for _, r in ipairs(list) do desired[#desired + 1] = r end
+	end
+	for i = #desired + 1, n do desired[i] = false end
+	table.sort(junk, Compare)
+	for k, r in ipairs(junk) do desired[n + 1 - k] = r end
+	return desired
+end
+
 -- Where each item of a group should end up: [slot index] = record, or false
 -- for empty. Sorted items from the first slot on, junk from the last slot back.
-local function Layout(items, n)
+local function Layout(items, n, group)
+	if group and group.byCategory then return CategoryLayout(items, n, group.where) end
 	local keep, junk = {}, {}
 	for _, r in ipairs(items) do
 		if r then
@@ -425,6 +541,19 @@ local function OrderGreedy(group, desired)
 						return "moved"
 					end
 				end
+			elseif have and have.real == want.real and (have.maxStack or 1) > 1 then
+				-- Two stacks of one item told apart (one locked): they'd merge,
+				-- not swap, so this one steps aside into an empty slot first.
+				for e = 1, #slots do
+					if e ~= i and items[e] == false and not used[e] then
+						Move(slots[i], slots[e])
+						items[i], items[e] = false, have
+						used[i], used[e] = true, true
+						moved = true
+						break
+					end
+				end
+				if not used[i] then stuck = true end
 			else
 				local j, busy = From(i, want, true)
 				if not j and not busy then j, busy = From(i, want, false) end
@@ -516,6 +645,8 @@ local function Swap(items, slots, p, q, send)
 		-- the rest behind: the sizes swap, if the bigger one was full.
 		if a.count < b.count then p, q, a = q, p, b end
 		if not (a.maxStack and a.count >= a.maxStack) then return false end
+	elseif a and b and a.real == b.real and (a.maxStack or 1) > 1 then
+		return false -- (stacks of one item told apart: they'd merge)
 	elseif not a then
 		p, q = q, p -- (the item into the empty slot)
 	end
@@ -545,7 +676,7 @@ local function OrderWithin(group)
 		end
 	end
 
-	local desired = Layout(items, n)
+	local desired = Layout(items, n, group)
 	local src = Assign(items, desired, n)
 	if not src then return OrderGreedy(group, desired) end
 	local round1, round2 = TwoRounds(src, n)
@@ -580,6 +711,11 @@ local function Step(state)
 	local ready, changed = ReadGroups(groups)
 	if ready == "hidden" then return "hidden" end
 	if not ready then return "wait" end
+
+	if not state.placesTaken then
+		TakePlaces(groups)
+		state.placesTaken = true
+	end
 
 	-- If the last move into a special bag didn't happen (the bag refused the
 	-- item), don't try that item again this sort.
@@ -731,8 +867,11 @@ local function ProfileReport(pr, rounds, moves)
 	end
 end
 
+local sortEnded = 0
+
 local function StopSorting(message)
 	sorter:Hide()
+	sortEnded = GetTime()
 	for _, event in ipairs(SORT_EVENTS) do sorter:UnregisterEvent(event) end
 	sorter.groups = nil
 	ClearQueue()
@@ -854,6 +993,11 @@ function ns.IsSorting()
 	return sorter:IsShown()
 end
 
+-- Sorting, or just done (its last moves may still be being reported).
+function ns.SortMoving()
+	return sorter:IsShown() or GetTime() - sortEnded < 2
+end
+
 -- kind: "inventory" (default) or "bank"; profile: report timings after
 function ns.SortBags(kind, profile)
 	kind = kind or "inventory"
@@ -871,7 +1015,8 @@ function ns.SortBags(kind, profile)
 	local sections = isBank and ns.GetLiveBankSections() or ns.GetInventorySections()
 
 	sorter.kind = kind
-	sorter.groups = BuildGroups(sections)
+	sorter.groups = BuildGroups(sections, isBank and "bank" or "bags")
+	sorter.placesTaken = nil
 	sorter.failed = {}
 	sorter.refusedBy = {}
 	sorter.stalls, sorter.stallSince = 0, nil
