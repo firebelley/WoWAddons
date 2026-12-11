@@ -20,7 +20,7 @@ SelfBuffs.lua
 BuffBars.lua
 Changes.lua
 TalentBuffs.lua
-NewBuffs.lua
+Effects.lua
 Casts.lua
 Drain.lua
 Options.lua

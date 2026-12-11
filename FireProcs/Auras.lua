@@ -69,6 +69,10 @@ function Auras.Update()
 		if kind then
 			a.gift = kind == "gift"
 			now[key] = a
+			-- Remembered, to be asked for by ID in combat (TalentBuffs.lua).
+			if kind == "proc" and not restricted and not Spells.WasRecentlyCast(a.name, a.spellId) then
+				ns.TalentBuffs.Learn(a)
+			end
 		else
 			if a.source == "player" then
 				sig[#sig + 1] = a.name -- your own spells: stealth, shouts, seals...
@@ -137,6 +141,15 @@ function Auras.DescribeCurrent()
 end
 
 ns.OnUnit("UNIT_AURA", "player", function() Auras.Update() end)
+
+-- A fight just ended: your buffs can be read again, but nothing changes to
+-- say so - look now (and a moment later, in case the game takes a moment to
+-- lift the hiding), while the fight's procs are still on you.
+local function LookAfterFight() ns.SafeCall(Auras.Update) end
+ns.On("PLAYER_REGEN_ENABLED", function()
+	LookAfterFight()
+	C_Timer.After(0.5, LookAfterFight)
+end)
 
 -- After any loading screen, take a silent look so existing buffs aren't announced.
 ns.On("PLAYER_ENTERING_WORLD", function()

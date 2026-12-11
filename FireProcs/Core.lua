@@ -103,6 +103,8 @@ SlashCmdList.FIREPROCS = function(input)
 		print("  group: " .. ns.Drain.DescribeGroup())
 		print("  buff reminders: " .. ns.SelfBuffs.Describe())
 		print("  proc talents, looked up by name: " .. ns.TalentBuffs.Describe())
+		print("  proc buffs, looked up by ID: " .. ns.TalentBuffs.DescribeLearned())
+		print("  proc talents in combat: " .. ns.Effects.Describe())
 		ns.SelfBuffs.DescribeCurrent()
 		local names = arg ~= "" and { arg } or { "Arcane Missiles", "Shadow Bolt", "Frostbolt", "Fireball", "Healing Touch", "Lightning Bolt" }
 		local any = false

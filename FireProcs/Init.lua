@@ -131,6 +131,7 @@ ns.On("ADDON_LOADED", function(name)
 		wipe(db.buffNames)
 		db.buffNamesRead = true
 	end
+	db.procBuffs = db.procBuffs or {} -- [spell ID] = { name, icon, secrecy }: proc buffs seen (TalentBuffs.lua)
 	db.enchantDurations = db.enchantDurations or {} -- [weapon enchant ID] = longest seconds left seen (BuffBars.lua)
 	-- Two enchants on one weapon used to get each other's length (Wizard Oil
 	-- saved as 2 hours, from a Spellstone): forget them once; each is learned
