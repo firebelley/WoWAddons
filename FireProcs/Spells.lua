@@ -165,7 +165,7 @@ function Spells.Rebuild()
 		end
 	end
 
-	Spells.active, Spells.reactive, Spells.count = active, reactive, count
+	Spells.active, Spells.reactive, Spells.count, Spells.forms = active, reactive, count, forms
 	wipe(prefixCache)
 	if ns.Reactive then ns.Reactive.Quiet() end
 end

@@ -246,6 +246,22 @@ local function IsMaintained(name)
 	return maintained[name]
 end
 
+-- A buff with no timer that you keep up yourself, like Aspect of the Hawk:
+-- not a form or stance, mount, tracking, or a spell with a cooldown (those
+-- are meant to end: Shadowmeld).
+local function KeptUp(a)
+	local id = Spells.active[a.name]
+	if not id or (Spells.forms and Spells.forms[a.name]) or trackingKnown[a.name] then return false end
+	local J = C_MountJournal
+	if J and J.GetMountFromSpell then
+		local ok, mount = pcall(J.GetMountFromSpell, id)
+		if not ok or mount then return false end
+	end
+	if not GetSpellBaseCooldown then return false end
+	local ok, ms = pcall(GetSpellBaseCooldown, id)
+	return ok and type(ms) == "number" and not API.IsSecret(ms) and ms <= GCD * 1000
+end
+
 -- A buff worth reminding about: yours, from a spell in your spellbook, long -
 -- or short and kept up by you (combat-only reminders).
 -- Returns true plus "combat" for those, or false plus the reason (only with
@@ -304,6 +320,7 @@ local function IsCandidate(a, explain)
 	end
 	local duration = a.duration or 0
 	if duration >= MIN_DURATION then return true end
+	if duration == 0 and KeptUp(a) then return true end
 	if duration > 0 and IsMaintained(a.name) then return true, "combat" end
 	if duration > 0 and maintained[a.name] == false then
 		return false, explain and ("lasts %ss and its spell has a cooldown, so it's meant to run out"):format(tostring(duration))
