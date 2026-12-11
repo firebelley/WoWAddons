@@ -2,8 +2,10 @@
 -- scans, so one person's scan updates everybody's prices and history.
 --
 -- It only uses the game's addon messages on the guild channel (invisible to
--- players), sent no faster than about one a second - well inside what the
--- game allows - and paused whenever the game says to wait (boss fights).
+-- players). The game lets each prefix send about one a second, so it sends
+-- on three (PREFIXES), about 2.7 a second in all - around 800 characters a
+-- second, what ChatThrottleLib (most addons' sender) keeps to - and waits
+-- whenever the game says to (boss fights).
 --
 -- How it works
 --   * Each day's history is the average of that day's scans, and every copy
@@ -23,7 +25,10 @@
 --   * The newest full scan's prices win, per item. A full scan newer than
 --     everything you have also marks what wasn't in it as not listed.
 --
--- Messages (prefix "FireAH") start with their kind and the protocol version,
+-- Messages (on any of PREFIXES; one stream's can come on several, so data
+-- that comes before its stream's start is held a moment, and a stream's end
+-- waits a moment for any still on the way) start with their kind and the
+-- protocol version,
 -- then the sender's session id (3 characters, random per session). Numbers
 -- are variable-length: 5 bits per character, with a "more follows" flag, in a
 -- 64-character alphabet of letters, digits, "-" and "_". A scan in a day is
@@ -36,21 +41,30 @@
 --                                             another part follows)
 --   G house target scan days                  go: send me your latest
 --                                             scan (1/0) and these days
---   B stream house S time items               a scan's stream begins
---   B stream house Y day scans scan...        a day's stream begins
+--   B stream house S form time items          a scan's stream begins
+--   B stream house Y form day scans scan...   a day's stream begins
 --   I stream scan...                          the rest of the day's scans
---   D stream seq records...                   stream data
+--   D stream seq data                         stream data
 --   E stream messages                         the stream is over
+--   P part bytes                              to ourselves: can raw bytes go?
+-- A stream's data, all its D messages' together: its records, column by
+-- column (each column's numbers in turn, as 7-bits-a-byte varints, after
+-- the number of records), compressed (Deflate, the game's own), then sent
+-- in the stream's form: "R" raw bytes, with 0 and 255 written as 255 1 and
+-- 255 2 (a message can't hold a 0); "A" in the 64-character alphabet, when
+-- raw bytes don't come through as they were (see Probe) - about half as
+-- many messages as the records written out plainly.
 -- scan record: id-gap lowest market-lowest listed
 -- day record:  id-gap price scans listed low high fewest most
---   (low/high as steps from the price on its log scale, fewest/most as the
---   difference from listed; 0 for low: no range)
+--   (price on a 12-bit log scale; low/high as steps from it on that scale,
+--   fewest/most as the difference from listed; 0 for low: no range)
 -- A stream is used once it's all there; one with messages missing is
--- dropped (a scan's latest prices are still taken) and asked for again.
+-- dropped and asked for again.
 --
--- Version 6 replaced the per-item checksums of 2-5; 7 (this) keeps each
--- suffix of a random-suffix item apart, under its own key (Data.lua): ids
--- can be keys, and the mixed records of before aren't sent or taken.
+-- Version 6 replaced the per-item checksums of 2-5; 7 keeps each suffix of
+-- a random-suffix item apart, under its own key (Data.lua): ids can be keys,
+-- and the mixed records of before aren't sent or taken. 8 (this) sends on
+-- three prefixes (a 7 would miss two thirds of it), streams compressed.
 -- Versions don't mix: messages from another version are ignored, and you're
 -- told once (per member) that someone needs to update.
 local _, ns = ...
@@ -58,16 +72,21 @@ local _, ns = ...
 local Sync = {}
 ns.Sync = Sync
 
-local PREFIX = "FireAH"
-local VERSION = 7
+local PREFIXES = { "FireAH", "FireAH2", "FireAH3" }
+local VERSION = 8
 local MAX_LEN = 250      -- characters per message (the game allows 255)
 local MAX_DAYS = 60      -- days of history compared and shared
 local HELLO_DELAY = 12   -- seconds after logging in
 local OFFER_WAIT = 8     -- how long a hello collects offers
 local LATE_OFFERS = 120  -- ...and answers late ones until
-local RATE = 1           -- messages per second, sustained
+local RATE = 1           -- messages per second per prefix, sustained
 local BURST = 4          -- ...after a quiet spell
-local RETRY = 5          -- seconds to wait when the game won't send yet
+local TOTAL_RATE = 2.7   -- messages per second on all prefixes together
+local TOTAL_BURST = 8
+local THROTTLED = 0.5    -- seconds a prefix waits when the game says it's sent enough
+local BUSY = 1           -- seconds all wait when the game says the channel's busy
+local RETRY = 5          -- seconds to wait when the game won't send at all (boss fights)
+local END_GRACE = 5      -- seconds a stream's end waits for messages still on the way
 local STALE = 180        -- an incoming stream silent this long is over
 local LOG_QUIET = 10     -- a member's sync is reported once nothing more comes for this long
 local LOG = true         -- for now: say in chat when a sync finishes
@@ -445,21 +464,25 @@ end
 -- Sending: small messages first, then streams one at a time, paced.
 ---------------------------------------------------------------------------
 local control, streams = {}, {}
-local tokens, waitUntil = BURST, 0
+local lanes = {} -- one per prefix: { prefix, tokens, waitUntil }
+for i, prefix in ipairs(PREFIXES) do lanes[i] = { prefix = prefix, tokens = BURST, waitUntil = 0 } end
+local lastLane = 0
+local tokens, waitUntil = TOTAL_BURST, 0
 local streamCount = 0
 local pump = CreateFrame("Frame")
 pump:Hide()
 
-local RESULT_RETRY = { [3] = true, [8] = true, [9] = true, [11] = true } -- throttled, busy, lockdown
-
--- "sent", "retry", "drop" (this message) or "stop" (not in a guild)
-local function SendNow(text)
+-- "sent", "throttled" (this prefix: try another), "busy", "retry" (wait),
+-- "drop" (this message) or "stop" (not in a guild)
+local function SendNow(prefix, text)
 	local send = (C_ChatInfo and C_ChatInfo.SendAddonMessage) or SendAddonMessage
 	if not send then return "stop" end
-	local ok, result = pcall(send, PREFIX, text, "GUILD")
+	local ok, result = pcall(send, prefix, text, "GUILD")
 	if not ok then return "drop" end
 	if result == nil or result == true or result == 0 then return "sent" end
-	if RESULT_RETRY[result] then return "retry" end
+	if result == 3 then return "throttled" end
+	if result == 8 then return "busy" end
+	if result == 9 or result == 11 then return "retry" end -- error, lockdown
 	if result == 10 then return "stop" end
 	ns.Debug("sync: message not sent (" .. tostring(result) .. ")")
 	return "drop"
@@ -488,40 +511,163 @@ local function QueueStream(house, kind, day)
 	pump:Show()
 end
 
--- An item's day, as a record (without its id-gap).
-local function DayRecord(rec, d)
+-- An item's day as a record's columns 2-8 (see the top), into cols at i.
+local function DayRecord(rec, d, cols, i)
 	local code = Code(rec.d[d])
-	local listed = ns.Data.Listed(rec, d)
-	local out = ENC[floor(code / 64)] .. ENC[code % 64] .. Num(ns.Data.Scans(rec, d)) .. Num(listed or 0)
+	local listed = ns.Data.Listed(rec, d) or 0
+	cols[2][i], cols[3][i], cols[4][i] = code, ns.Data.Scans(rec, d), listed
 	local pl, ph, ql, qh = ns.Data.Range(rec, d)
-	if not (pl and ph) then return out .. "0" end
-	local base = listed or 0
-	return out .. Num(Zig(Code(pl) - code) + 1) .. Num(Zig(Code(ph) - code))
-		.. Num(ql and Zig(ql - base) + 1 or 0) .. Num(qh and Zig(qh - base) + 1 or 0)
+	if pl and ph then
+		cols[5][i], cols[6][i] = Zig(Code(pl) - code) + 1, Zig(Code(ph) - code)
+		cols[7][i], cols[8][i] = ql and Zig(ql - listed) + 1 or 0, qh and Zig(qh - listed) + 1 or 0
+	else
+		cols[5][i], cols[6][i], cols[7][i], cols[8][i] = 0, 0, 0, 0
+	end
 end
 
--- recs: { { id, text }, ... } by id -> the stream's messages, after head.
-local function Pack(s, head, recs)
-	local msgs = head
-	local seq, i = 0, 1
-	while recs[i] do
-		local prefix = "D" .. ENC[VERSION] .. node .. s.sid .. Num(seq)
-		local parts, len, prev = { prefix }, #prefix, 0
-		while recs[i] do
-			local text = Num(recs[i][1] - prev) .. recs[i][2]
-			if len + #text > MAX_LEN and #parts > 1 then break end
-			parts[#parts + 1] = text
-			len = len + #text
-			prev = recs[i][1]
-			i = i + 1
+local CHR = {}
+for i = 0, 255 do CHR[i] = string.char(i) end
+local ESCAPE = { ["\0"] = "\255\1", ["\255"] = "\255\2" }
+local UNESCAPE = { ["\1"] = "\0", ["\2"] = "\255" }
+local EU = C_EncodingUtil
+local DEFLATE = Enum and Enum.CompressionMethod and Enum.CompressionMethod.Deflate or 0
+local LEVEL = Enum and Enum.CompressionLevel and Enum.CompressionLevel.Default or 0
+
+-- Bytes in the 64-character alphabet (3 to 4) and back.
+local function ToAlpha(z)
+	local out = {}
+	for i = 1, #z, 3 do
+		local a, b, c = byte(z, i, i + 2)
+		local v = a * 65536 + (b or 0) * 256 + (c or 0)
+		out[#out + 1] = ENC[floor(v / 262144)] .. ENC[floor(v / 4096) % 64]
+			.. (b and ENC[floor(v / 64) % 64] or "") .. (c and ENC[v % 64] or "")
+		if i % 3000 == 1 then Pause() end
+	end
+	return table.concat(out)
+end
+local function FromAlpha(text)
+	local out = {}
+	for i = 1, #text, 4 do
+		local a, b, c, d = byte(text, i, i + 3)
+		a, b = DEC[a], DEC[b or 0]
+		c, d = c and DEC[c], d and DEC[d]
+		if not (a and b) or (text:sub(i + 2, i + 2) ~= "" and not c) or (text:sub(i + 3, i + 3) ~= "" and not d) then error("bad character") end
+		local v = a * 262144 + b * 4096 + (c or 0) * 64 + (d or 0)
+		out[#out + 1] = CHR[floor(v / 65536)] .. (c and CHR[floor(v / 256) % 256] or "") .. (d and CHR[v % 256] or "")
+		if i % 4000 == 1 then Pause() end
+	end
+	return table.concat(out)
+end
+
+-- cols: { { n numbers }, ... } -> the stream's messages, after head.
+local function PackColumns(s, head, cols, form)
+	local n = #cols[1]
+	local out, k = {}, 0
+	local function Put(v)
+		v = floor(v or 0)
+		if v < 0 then v = 0 end
+		while v >= 128 do
+			k = k + 1
+			out[k] = CHR[128 + v % 128]
+			v = floor(v / 128)
 		end
-		msgs[#msgs + 1] = table.concat(parts)
+		k = k + 1
+		out[k] = CHR[v]
+	end
+	Put(n)
+	for _, col in ipairs(cols) do
+		for i = 1, n do
+			Put(col[i])
+			if i % 2000 == 0 then Pause() end
+		end
+	end
+	local z = EU.CompressString(table.concat(out), DEFLATE, LEVEL)
+	if not z then error("couldn't compress") end
+	if form == "A" then z = ToAlpha(z) end
+	local msgs, seq, pos = head, 0, 1
+	while pos <= #z do
+		local prefix = "D" .. ENC[VERSION] .. node .. s.sid .. Num(seq)
+		local room = MAX_LEN - #prefix
+		local take, piece = room
+		while true do
+			piece = z:sub(pos, pos + take - 1)
+			if form == "R" then piece = piece:gsub("[%z\255]", ESCAPE) end
+			if #piece <= room then break end
+			-- (Each byte left off is 1 or 2 characters: half the excess
+			-- never takes off too much.)
+			take = take - math.ceil((#piece - room) / 2)
+		end
+		msgs[#msgs + 1] = prefix .. piece
+		pos = pos + take
 		seq = seq + 1
 		if seq % 20 == 0 then Pause() end
 	end
 	msgs[#msgs + 1] = "E" .. ENC[VERSION] .. node .. s.sid .. Num(seq)
 	return msgs
 end
+
+-- A whole stream's columns (fields of them), or nil if it can't be read.
+local function Columns(st, fields)
+	local parts = {}
+	for seq = 0, st.top do
+		if not st.payloads[seq] then return nil end
+		parts[#parts + 1] = st.payloads[seq]
+	end
+	local z = table.concat(parts)
+	if st.form == "R" then
+		z = z:gsub("\255([\1\2])", UNESCAPE)
+	else
+		local ok, bytes = pcall(FromAlpha, z)
+		if not ok then return nil end
+		z = bytes
+	end
+	local raw = EU and EU.DecompressString(z, DEFLATE)
+	if not raw then return nil end
+	local pos, size = 1, #raw
+	local function Get()
+		local v, mult = 0, 1
+		while true do
+			local b = byte(raw, pos)
+			if not b then error("short") end
+			pos = pos + 1
+			if b < 128 then return v + b * mult end
+			v = v + (b - 128) * mult
+			mult = mult * 128
+		end
+	end
+	local ok, cols = pcall(function()
+		local n = Get()
+		if n > 500000 then error("too many") end
+		local cols = {}
+		for f = 1, fields do
+			local col = {}
+			for i = 1, n do
+				col[i] = Get()
+				if i % 2000 == 0 then Pause() end
+			end
+			cols[f] = col
+		end
+		if pos ~= size + 1 then error("left over") end
+		return cols
+	end)
+	return ok and cols or nil
+end
+
+---------------------------------------------------------------------------
+-- Probe: whether raw bytes come through the guild channel as they were -
+-- we send ourselves every byte but 0 at login and see what comes back.
+-- Streams go raw once it has ("R"), in the alphabet till then ("A").
+---------------------------------------------------------------------------
+local PROBE = {}
+do
+	local a, b = {}, {}
+	for i = 1, 127 do a[#a + 1] = CHR[i] end
+	for i = 128, 255 do b[#b + 1] = CHR[i] end
+	PROBE[1], PROBE[2] = table.concat(a), table.concat(b)
+end
+local rawOK, probeGot = false, {}
+
+local function Form() return rawOK and "R" or "A" end
 
 local function SameSet(a, b)
 	if #a ~= #b then return false end
@@ -545,18 +691,21 @@ local function Prepare(s)
 				if rec.s == T and (rec.q or 0) > 0 and not ns.Data.IsRandom(id) then ids[#ids + 1] = id end
 			end
 			table.sort(ids)
-			local recs = {}
+			local cols, n, prev = { {}, {}, {}, {} }, 0, 0
 			for i, id in ipairs(ids) do
 				local rec = realm.items[id]
 				if rec and rec.p then
-					recs[#recs + 1] = { id, Num(rec.p) .. Num((rec.m or rec.p) - rec.p) .. Num(rec.q) }
+					n = n + 1
+					cols[1][n], cols[2][n], cols[3][n], cols[4][n] = id - prev, rec.p, (rec.m or rec.p) - rec.p, rec.q
+					prev = id
 				end
 				if i % 200 == 0 then Pause() end
 			end
 			if Held(realm) == T then
-				s.T, s.count = T, #recs
-				local head = { "B" .. ENC[VERSION] .. node .. s.sid .. HOUSE_CHAR[s.house] .. "S" .. Num(T) .. Num(#recs) }
-				s.msgs = Pack(s, head, recs)
+				s.T, s.count = T, n
+				local form = Form()
+				local head = { "B" .. ENC[VERSION] .. node .. s.sid .. HOUSE_CHAR[s.house] .. "S" .. form .. Num(T) .. Num(n) }
+				s.msgs = PackColumns(s, head, cols, form)
 				return
 			end
 		else
@@ -568,16 +717,22 @@ local function Prepare(s)
 				if rec.d and rec.d[d] and not ns.Data.IsRandom(id) then ids[#ids + 1] = id end
 			end
 			table.sort(ids)
-			local recs = {}
+			local cols, n, prev = { {}, {}, {}, {}, {}, {}, {}, {} }, 0, 0
 			for i, id in ipairs(ids) do
 				local rec = realm.items[id]
-				if rec and rec.d[d] then recs[#recs + 1] = { id, DayRecord(rec, d) } end
+				if rec and rec.d[d] then
+					n = n + 1
+					cols[1][n] = id - prev
+					DayRecord(rec, d, cols, n)
+					prev = id
+				end
 				if i % 200 == 0 then Pause() end
 			end
 			if SameSet(set, realm.scans[d] or {}) then
-				s.count = #recs
+				s.count = n
+				local form = Form()
 				local head = {}
-				local text = "B" .. ENC[VERSION] .. node .. s.sid .. HOUSE_CHAR[s.house] .. "Y" .. Num(d) .. Num(#set)
+				local text = "B" .. ENC[VERSION] .. node .. s.sid .. HOUSE_CHAR[s.house] .. "Y" .. form .. Num(d) .. Num(#set)
 				for _, t in ipairs(set) do
 					if #text + 3 > MAX_LEN then
 						head[#head + 1] = text
@@ -586,23 +741,34 @@ local function Prepare(s)
 					text = text .. Three(Wire(t, d))
 				end
 				head[#head + 1] = text
-				s.msgs = Pack(s, head, recs)
+				s.msgs = PackColumns(s, head, cols, form)
 				return
 			end
 		end
 	end
 end
 
+-- A prefix that can send now (taking turns), or nil.
+local function FreeLane(now)
+	for _ = 1, #lanes do
+		lastLane = lastLane % #lanes + 1
+		local lane = lanes[lastLane]
+		if lane.tokens >= 1 and now >= lane.waitUntil then return lane end
+	end
+end
+
+-- Sends the next message if it can; true if it might send another now.
 local function Pump()
-	if GetTime() < waitUntil or tokens < 1 then return end
+	local now = GetTime()
+	if now < waitUntil or tokens < 1 then return false end
 	local text, stream
 	if control[1] then
 		text = control[1]
 	else
 		stream = streams[1]
 		if not stream then
-			if tokens >= BURST then pump:Hide() end
-			return
+			if tokens >= TOTAL_BURST then pump:Hide() end
+			return false
 		end
 		if not stream.begun then
 			stream.begun, stream.started, stream.next = true, GetTime(), 1
@@ -612,43 +778,54 @@ local function Pump()
 				Prepare(stream)
 				stream.ready = true
 			end)
-			return
+			return false
 		end
 		if not stream.ready then
 			if GetTime() - stream.started > 60 then stream.ready = true end -- (it failed)
-			return
+			return false
 		end
 		text = stream.msgs and stream.msgs[stream.next]
 		if not text then
 			table.remove(streams, 1)
 			if stream.msgs then Sent(stream) end
 			SentFlush(stream.house, streams)
-			return
+			return true
 		end
 	end
-	local result = SendNow(text)
-	if result == "retry" then
-		waitUntil = GetTime() + RETRY
-		return
+	local lane = FreeLane(now)
+	if not lane then return false end
+	local result = SendNow(lane.prefix, text)
+	if result == "throttled" then
+		lane.waitUntil = now + THROTTLED
+		return true
+	elseif result == "busy" or result == "retry" then
+		waitUntil = now + (result == "busy" and BUSY or RETRY)
+		return false
 	end
-	tokens = tokens - 1
+	tokens, lane.tokens = tokens - 1, lane.tokens - 1
 	if result == "stop" then
 		wipe(control)
 		wipe(streams)
 		wipe(sent)
-		return
+		return false
 	end
 	if stream then stream.next = stream.next + 1 else table.remove(control, 1) end
+	return true
 end
 
 pump:SetScript("OnUpdate", function(_, elapsed)
-	tokens = math.min(BURST, tokens + elapsed * RATE)
-	local ok, err = pcall(Pump)
-	if not ok then
-		ns.ReportError(err)
-		wipe(control)
-		wipe(streams)
-		wipe(sent)
+	tokens = math.min(TOTAL_BURST, tokens + elapsed * TOTAL_RATE)
+	for _, lane in ipairs(lanes) do lane.tokens = math.min(BURST, lane.tokens + elapsed * RATE) end
+	for _ = 1, 4 do
+		local ok, more = pcall(Pump)
+		if not ok then
+			ns.ReportError(more)
+			wipe(control)
+			wipe(streams)
+			wipe(sent)
+			return
+		end
+		if not more then return end
 	end
 end)
 
@@ -682,27 +859,18 @@ local function UseScan(st, complete)
 	if not realm then return end
 	local T, now = st.T, ns.Now()
 	if T <= 0 or T > now + 3600 then return end
-	local recs = {}
-	for seq = 0, st.top do
-		local text = st.payloads[seq]
-		if text then
-			local r = NewReader(text)
-			local ok = pcall(function()
-				local prev = 0
-				while not r:Done() do
-					local id = prev + r:Num()
-					prev = id
-					local p = r:Num()
-					local m = p + r:Num()
-					local q = r:Num()
-					if id > 0 and id < MAX_KEY and Sane(p) and Sane(m) and q > 0 and q < 1e7 then
-						recs[#recs + 1] = { id, p, m, q }
-					end
-				end
-			end)
-			if not ok then complete = false end
+	-- (Only all of it can be read: it's compressed as one.)
+	local cols = complete and Columns(st, 4)
+	if not cols then return end
+	local recs, id = {}, 0
+	for i = 1, #cols[1] do
+		id = id + cols[1][i]
+		local p = cols[2][i]
+		local m, q = p + cols[3][i], cols[4][i]
+		if id > 0 and id < MAX_KEY and Sane(p) and Sane(m) and q > 0 and q < 1e7 then
+			recs[#recs + 1] = { id, p, m, q }
 		end
-		if seq % 20 == 0 then Pause() end
+		if i % 500 == 0 then Pause() end
 	end
 	recs = Usable(recs)
 	local day = floor(T / DAY)
@@ -757,31 +925,25 @@ local function UseDay(st)
 	local theirs = st.ids
 	table.sort(theirs)
 	if not Outcome(theirs, realm.scans[d]) then return end
-	local recs = {}
-	for seq = 0, st.top do
-		local r = NewReader(st.payloads[seq] or "")
-		local ok = pcall(function()
-			local prev = 0
-			while not r:Done() do
-				local id = prev + r:Num()
-				prev = id
-				local code = r:Digit() * 64 + r:Digit()
-				local e = { id, Decode(code), math.max(1, r:Num()), r:Num() }
-				if e[4] == 0 or e[4] >= 1e7 then e[4] = nil end
-				local v = r:Num()
-				if v > 0 then
-					e[5] = Decode(code + Unzig(v - 1))
-					e[6] = Decode(code + Unzig(r:Num()))
-					local base = e[4] or 0
-					local a, b = r:Num(), r:Num()
-					e[7] = a > 0 and base + Unzig(a - 1) or nil
-					e[8] = b > 0 and base + Unzig(b - 1) or nil
-				end
-				if id > 0 and id < MAX_KEY then recs[#recs + 1] = e end
-			end
-		end)
-		if not ok then return end
-		if seq % 20 == 0 then Pause() end
+	local cols = Columns(st, 8)
+	if not cols then return end
+	local recs, id = {}, 0
+	for i = 1, #cols[1] do
+		id = id + cols[1][i]
+		local code = cols[2][i]
+		local e = { id, Decode(code), math.max(1, cols[3][i]), cols[4][i] }
+		if e[4] == 0 or e[4] >= 1e7 then e[4] = nil end
+		local v = cols[5][i]
+		if v > 0 then
+			e[5] = Decode(code + Unzig(v - 1))
+			e[6] = Decode(code + Unzig(cols[6][i]))
+			local base = e[4] or 0
+			local a, b = cols[7][i], cols[8][i]
+			e[7] = a > 0 and base + Unzig(a - 1) or nil
+			e[8] = b > 0 and base + Unzig(b - 1) or nil
+		end
+		if id > 0 and id < MAX_KEY then recs[#recs + 1] = e end
+		if i % 500 == 0 then Pause() end
 	end
 	-- From here on in one go: nothing else changes the day halfway.
 	recs = Usable(recs)
@@ -852,6 +1014,7 @@ end
 -- Receiving streams
 ---------------------------------------------------------------------------
 local incoming = {} -- ["node:sid"] = state
+local early = {} -- ["node:sid"] = { at, { handler, text, from, sender }, ... }: came before its start
 local FollowUp -- (below: Hello, offers and requests)
 
 local lastRetryHello = -math.huge
@@ -910,9 +1073,11 @@ local function OnBegin(r, from, sender)
 	local house = CHAR_HOUSE[r:Take(1)]
 	if not house then return end
 	local kind = r:Take(1)
+	local form = r:Take(1)
+	if form ~= "R" and form ~= "A" then return end
 	local st = {
 		house = house, node = from, from = ShortName(sender), started = GetTime(), last = GetTime(),
-		payloads = {}, got = 0, top = -1,
+		payloads = {}, got = 0, top = -1, form = form,
 	}
 	if kind == "S" then
 		st.kind, st.T, st.count = "scan", r:Num(), r:Num()
@@ -928,40 +1093,77 @@ local function OnBegin(r, from, sender)
 	incoming[key] = st
 	Heard(st, true)
 	DropDuplicate(st)
+	-- What came before it (on another prefix).
+	local held = early[key]
+	early[key] = nil
+	for i = 2, #(held or {}) do
+		local m = held[i]
+		pcall(m[1], NewReader(m[2], 6), m[3], m[4])
+	end
 end
 
-local function OnScans(r, from)
-	local st = incoming[from .. ":" .. r:Take(1)]
-	if not (st and st.ids) then return end
+-- A message of a stream we haven't seen start: kept a moment, as its start
+-- may be on the way on another prefix (else we missed it).
+local function Early(key, handler, r, from, sender)
+	local held = early[key]
+	if not held then
+		held = { GetTime() }
+		early[key] = held
+	end
+	if #held < 400 then held[#held + 1] = { handler, r.s, from, sender } end
+end
+
+local function Complete(st)
+	return st.messages ~= nil and st.got == st.messages and st.top == st.messages - 1 and (not st.ids or #st.ids == st.n)
+end
+
+local OnScans, OnData, OnEnd
+
+function OnScans(r, from, sender)
+	local key = from .. ":" .. r:Take(1)
+	local st = incoming[key]
+	if not st then return Early(key, OnScans, r, from, sender) end
+	if not st.ids then return end
 	while not r:Done() and #st.ids < st.n do st.ids[#st.ids + 1] = Unwire(r:Three(), st.day) end
 	st.last = GetTime()
 	if #st.ids == st.n then DropDuplicate(st) end
+	if Complete(st) then EndIncoming(key, st, true) end
 end
 
-local function OnData(r, from)
-	local st = incoming[from .. ":" .. r:Take(1)]
-	if not st then return end -- we missed the start
+function OnData(r, from, sender)
+	local key = from .. ":" .. r:Take(1)
+	local st = incoming[key]
+	if not st then return Early(key, OnData, r, from, sender) end
 	local seq = r:Num()
 	if seq > 20000 then return end
 	if not st.payloads[seq] then st.got = st.got + 1 end
 	st.payloads[seq] = r:Rest()
 	if seq > st.top then st.top = seq end
 	st.last = GetTime()
+	if Complete(st) then EndIncoming(key, st, true) end
 end
 
-local function OnEnd(r, from)
+function OnEnd(r, from, sender)
 	local key = from .. ":" .. r:Take(1)
 	local st = incoming[key]
-	if not st then return end
-	local messages = r:Num()
-	local complete = st.got == messages and st.top == messages - 1 and (not st.ids or #st.ids == st.n)
-	EndIncoming(key, st, complete, not complete and ("missed %d of %d messages"):format(messages - st.got, messages) or nil)
+	if not st then return Early(key, OnEnd, r, from, sender) end
+	st.messages = r:Num()
+	st.last = GetTime()
+	if Complete(st) then return EndIncoming(key, st, true) end
+	C_Timer.After(END_GRACE, function()
+		if incoming[key] ~= st then return end
+		local done = Complete(st)
+		EndIncoming(key, st, done, not done and ("missed %d of %d messages"):format(st.messages - st.got, st.messages) or nil)
+	end)
 end
 
 C_Timer.NewTicker(30, function()
 	local now = GetTime()
 	for key, st in pairs(incoming) do
 		if now - st.last > STALE then EndIncoming(key, st, false, "it stopped") end
+	end
+	for key, held in pairs(early) do
+		if now - held[1] > 20 then early[key] = nil end
 	end
 end)
 
@@ -1194,7 +1396,8 @@ local function OnGo(r, from)
 	for i = #days, 1, -1 do QueueStream(house, "day", days[i]) end
 end
 
-local HANDLERS = { H = OnHello, O = OnOffer, G = OnGo, B = OnBegin, I = OnScans, D = OnData, E = OnEnd }
+local HANDLERS = { H = OnHello, O = OnOffer, G = OnGo, B = OnBegin, I = OnScans, D = OnData, E = OnEnd,
+	P = function() end }
 
 -- Someone on another version: say so once per member, so it's clear why
 -- prices aren't coming from (or going to) them.
@@ -1210,8 +1413,11 @@ local function OtherVersion(version, sender)
 	end
 end
 
+local IS_PREFIX = {}
+for _, prefix in ipairs(PREFIXES) do IS_PREFIX[prefix] = true end
+
 local function OnMessage(prefix, text, channel, sender)
-	if prefix ~= PREFIX or channel ~= "GUILD" then return end
+	if not IS_PREFIX[prefix] or channel ~= "GUILD" then return end
 	if IsSecret(text) or IsSecret(sender) or type(text) ~= "string" or #text < 5 then return end
 	local handler = HANDLERS[text:sub(1, 1)]
 	if not handler then return end
@@ -1221,7 +1427,17 @@ local function OnMessage(prefix, text, channel, sender)
 		return
 	end
 	local from = text:sub(3, 5)
-	if from == node then return end -- our own, echoed back
+	if from == node then -- our own, echoed back
+		if text:sub(1, 1) == "P" then
+			local part = tonumber(text:sub(6, 6))
+			if part and PROBE[part] then
+				probeGot[part] = text:sub(7) == PROBE[part]
+				rawOK = probeGot[1] == true and probeGot[2] == true
+				if ns.db then ns.db.syncRaw = rawOK end -- (for checking)
+			end
+		end
+		return
+	end
 	if not ns.db then return end
 	local ok, err = pcall(handler, NewReader(text, 6), from, sender or "?")
 	if not ok then ns.Debug("sync: couldn't read a message: " .. tostring(err)) end
@@ -1254,16 +1470,22 @@ end
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
-local helloDone = false
+local helloDone, probed = false, false
 local function HelloSoon(delay)
 	C_Timer.After(delay, function()
+		if not probed and IsInGuild and IsInGuild() and EU and EU.CompressString then
+			probed = true
+			for part = 1, 2 do Queue("P" .. ENC[VERSION] .. node .. part .. PROBE[part]) end
+		end
 		if not helloDone and Sync.Hello() then helloDone = true end
 	end)
 end
 
 do
 	local register = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
-	if register then pcall(register, PREFIX) end
+	if register then
+		for _, prefix in ipairs(PREFIXES) do pcall(register, prefix) end
+	end
 end
 
 ns.On("CHAT_MSG_ADDON", OnMessage)
