@@ -21,8 +21,8 @@ local GAP = 3                       -- below the focus bar, clear of the frame's
 -- In from each end of the focus bar, whose frame is wider than the bronze box
 -- drawn around it: our border then lines up with that box's sides. INSET in
 -- UI units, plus INSET_PX in screen pixels for the last fine step.
-local INSET, INSET_PX = 4, 1
-local FILL = { 122 / 255, 40 / 255, 173 / 255 } -- experience purple, flat
+local INSET, INSET_PX = 4, 2
+local FILL = { 160 / 255, 64 / 255, 224 / 255 } -- experience purple, flat
 local BRONZE = { 0.55, 0.43, 0.24 } -- the frame's border
 local TEXTURE = "Interface\\Buttons\\WHITE8X8"
 
@@ -34,8 +34,15 @@ local function Secret(v)
 	return issecretvalue and issecretvalue(v)
 end
 
-local function Number(n)
-	return BreakUpLargeNumbers and BreakUpLargeNumbers(n) or tostring(n)
+-- Short: 850, 4.3K, 12K. The amount so far rounds down (the bar never reads
+-- full before it is), the amount needed to the nearest.
+local function Number(n, nearest)
+	local round = nearest and function(v) return math.floor(v + 0.5) end or math.floor
+	if n < 1000 then return tostring(round(n)) end
+	if n < (nearest and 9950 or 10000) then -- else it would round to "10.0K"
+		return (string.format("%.1f", round(n / 100) / 10):gsub("%.0$", "")) .. "K"
+	end
+	return round(n / 1000) .. "K"
 end
 
 local function Copy(t)
@@ -143,7 +150,7 @@ local function Refresh()
 		bar:SetMinMaxValues(0, xp[2])
 		bar:SetValue(xp[1])
 		left:SetFormattedText("%d%%", math.floor(xp[1] / xp[2] * 100))
-		right:SetFormattedText("%s / %s", Number(xp[1]), Number(xp[2]))
+		right:SetFormattedText("%s / %s", Number(xp[1]), Number(xp[2], true))
 	elseif editing then
 		bar:SetMinMaxValues(0, 1)
 		bar:SetValue(0.6)
@@ -183,8 +190,9 @@ local function Build()
 	right:SetPoint("RIGHT", -2, 0)
 	for _, fs in ipairs({ left, right }) do
 		fs:SetShadowOffset(1, -1)
-		fs:SetTextColor(1, 1, 1)
 	end
+	left:SetTextColor(1, 1, 1)          -- the percent: what matters
+	right:SetTextColor(0.8, 0.8, 0.8)   -- the amounts: a step back
 
 	-- Follow the pet frame: its debuff icons coming and going, its bars resized.
 	if PetFrame and PetFrame.UpdateAuras then
