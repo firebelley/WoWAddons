@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: FirePetXP
+## Notes: Your hunter pet's experience as a bar under its focus bar. Move and size it in Edit Mode.
+## IconTexture: Interface\Icons\Ability_Hunter_BeastTaming
+## Author: Firebelley
+## Version: 0.2.4
+## SavedVariables: FirePetXPDB
+
+FireEditMode.lua
+FirePetXP.lua
