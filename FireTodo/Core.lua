@@ -4,7 +4,7 @@
 -- FireTodoCharDB (per character): todos = { { id, text, done, tracked } } in
 -- order, nextID.
 -- FireTodoDB (account-wide): windowPoint, trackerPoint, trackerCollapsed...
--- and todos/nextID from before lists were per character, copied to each.
+-- and todos/nextID from before lists were per character (see the migration).
 local ADDON, ns = ...
 
 local Todo = {}
@@ -173,9 +173,11 @@ events:SetScript("OnEvent", function(_, event, name)
 		FireTodoDB = FireTodoDB or {}
 		FireTodoCharDB = FireTodoCharDB or {}
 		local db, char = FireTodoDB, FireTodoCharDB
-		-- The old account-wide list (kept in db.todos) is copied to each
-		-- character the first time it logs in.
-		if db.todos and not char.todos then
+		-- The old account-wide list (kept in db.todos) is copied to the
+		-- characters that existed before lists were per character and hadn't
+		-- logged in since. New characters start empty.
+		local OLD_CHARACTERS = { Fart = true, Froggy = true }
+		if db.todos and not char.todos and OLD_CHARACTERS[UnitName("player") or ""] then
 			char.todos = {}
 			for i, t in ipairs(db.todos) do
 				local copy = {}

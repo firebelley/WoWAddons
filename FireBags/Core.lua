@@ -231,7 +231,8 @@ end
 local function Blocked(addon, func)
 	if addon ~= ADDON_NAME then return end
 	ns.Print("blocked: " .. tostring(func))
-	if tostring(func):find("UseContainerItem") then ProbeClickTaint() end
+	-- (The game may name it UNKNOWN(): look whatever it is.)
+	ProbeClickTaint()
 end
 ns.On("ADDON_ACTION_FORBIDDEN", Blocked)
 ns.On("ADDON_ACTION_BLOCKED", Blocked)
