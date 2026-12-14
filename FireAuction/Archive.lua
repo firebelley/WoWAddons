@@ -164,8 +164,8 @@ function Archive.DB()
 		ns.Print(("price history off: %s isn't loaded (%s)."):format(ADDON, tostring(why or "error")))
 		return nil
 	end
-	FireAuctionHistoryDB = type(FireAuctionHistoryDB) == "table" and FireAuctionHistoryDB or {}
-	db = FireAuctionHistoryDB
+	-- A copy: the saved one stays packed until logout (Init.lua "Saving").
+	db = ns.CopySaved(type(FireAuctionHistoryDB) == "table" and FireAuctionHistoryDB or {})
 	db.houses = db.houses or {}
 	local t0 = debugprofilestop()
 	Unpacked(db)
@@ -291,6 +291,7 @@ end
 -- to be saved again as it was.
 ---------------------------------------------------------------------------
 local LOGS = { "market", "attempts", "chars" }
+local Pack_ -- (further down)
 
 function Unpacked(d) -- (declared at the top)
 	local packed = d.packed
@@ -321,9 +322,39 @@ function Unpacked(d) -- (declared at the top)
 	end
 end
 
--- Just before the game saves (Init.lua "Saving").
+-- Whether all of it packed (else what didn't).
+local function AllPacked(d)
+	for key, h in pairs(d.houses) do
+		for _, lists in ipairs({ h.ticks or {}, h.daily or {} }) do
+			for _, list in pairs(lists) do
+				if type(list) == "table" then return false, tostring(key) .. "'s history" end
+			end
+		end
+		if h.today and h.today.items then return false, tostring(key) .. "'s day so far" end
+	end
+	local kept = d.packed or {}
+	for _, key in ipairs(LOGS) do
+		if d[key] ~= nil and kept[key] == nil then return false, "the " .. key .. " log" end
+	end
+	return true
+end
+
+-- Just before the game saves (Init.lua "Saving"): packs the copy and puts
+-- it in place of the saved one.
 function Archive.PackForSave()
 	if not db then return end
+	Pack_(db)
+	local ok, why = AllPacked(db)
+	FireAuctionCharDB = FireAuctionCharDB or {}
+	if ok then
+		FireAuctionHistoryDB = db
+		FireAuctionCharDB.historyNotSaved = nil
+	else
+		FireAuctionCharDB.historyNotSaved = why
+	end
+end
+
+function Pack_(db)
 	for key, h in pairs(db.houses) do
 		for day, list in pairs(h.ticks or {}) do
 			if type(list) == "table" then h.ticks[day] = next(list) and Pack(list) or nil end

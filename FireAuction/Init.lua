@@ -39,13 +39,13 @@ function ns.Print(msg)
 end
 
 ns.debug = false
--- Also kept in FireAuctionDB.debugLog (the last DEBUG_LINES), to read after a
+-- Also kept in ns.db.debugLog (the last DEBUG_LINES), to read after a
 -- /reload. Turning debug on starts it afresh.
 local DEBUG_LINES = 500
 function ns.Debug(msg)
 	if not ns.debug then return end
 	print("|cff80a0ffFireAuction debug|r: " .. msg)
-	local db = FireAuctionDB
+	local db = ns.db
 	if not db then return end
 	db.debugLog = db.debugLog or {}
 	local log = db.debugLog
@@ -258,6 +258,38 @@ local function PackRest(db)
 	db.packed = next(packed) and packed or nil
 end
 
+-- The saved tables (FireAuctionDB, FireAuctionHistoryDB) stay just as they
+-- were loaded - packed - all session: the addon works on copies of them
+-- (ns.db, Archive.lua's db), which are packed and put in their place only
+-- at logout, once all of it packed. Should the game save without that
+-- (closed during a loading screen, 2026-12-14: everything unpacked was
+-- saved, too big to load), it saves what it loaded.
+-- Packed, a saved table is mostly long strings: copying it is quick.
+function ns.CopySaved(t, seen)
+	seen = seen or {}
+	if seen[t] then return seen[t] end
+	local out = {}
+	seen[t] = out
+	for k, v in pairs(t) do
+		out[k] = type(v) == "table" and ns.CopySaved(v, seen) or v
+	end
+	return out
+end
+
+-- Whether all of it packed (else what didn't).
+local function AllPacked(db)
+	for key, realm in pairs(db.realms or {}) do
+		if next(realm.items or {}) then return false, "the prices of " .. tostring(key) end
+	end
+	local kept = db.packed or {}
+	for key, v in pairs(db) do
+		if type(v) == "table" and key ~= "realms" and key ~= "packed" and kept[key] == nil then
+			return false, "the " .. tostring(key)
+		end
+	end
+	return true
+end
+
 -- Registered at login, after every file's own: so it runs last, once
 -- nothing else will change them.
 local packing
@@ -267,11 +299,20 @@ ns.On("PLAYER_LOGIN", function()
 	ns.SafeCall(ns.Data.CheckFast)
 	ns.On("PLAYER_LOGOUT", function()
 		local t0 = debugprofilestop()
-		if ns.Archive then ns.SafeCall(ns.Archive.PackForSave) end
+		if ns.Archive then ns.SafeCall(ns.Archive.PackForSave) end -- (and puts it in place)
+		local db = ns.db
+		if not db then return end
 		ns.SafeCall(ns.Data.PackForSave)
-		if ns.db then
-			ns.SafeCall(PackRest, ns.db)
-			ns.db.packMs = math.floor(debugprofilestop() - t0 + 0.5) -- (how long saving took, for checking)
+		ns.SafeCall(PackRest, db)
+		local ok, why = AllPacked(db)
+		FireAuctionCharDB = FireAuctionCharDB or {}
+		if ok then
+			db.packMs = math.floor(debugprofilestop() - t0 + 0.5) -- (how long saving took, for checking)
+			FireAuctionDB = db
+			FireAuctionCharDB.notSaved = nil
+		else
+			-- What was loaded is saved again; told at the next login.
+			FireAuctionCharDB.notSaved = why
 		end
 	end)
 end)
@@ -279,9 +320,13 @@ end)
 ns.On("ADDON_LOADED", function(name)
 	if name ~= ADDON then return end
 	ns.SafeCall(CheckLoaded)
-	FireAuctionDB = FireAuctionDB or {}
-	local db = FireAuctionDB
+	local note = FireAuctionCharDB
+	-- (Set at logout when the copy didn't all pack: then what was loaded was saved again.)
+	for _, why in ipairs({ type(note) == "table" and note.notSaved or false, type(note) == "table" and note.historyNotSaved or false }) do
+		if why then ns.Print(("|cffff4040last session wasn't saved (%s didn't pack) - please report this.|r"):format(tostring(why))) end
+	end
 	local t0 = debugprofilestop()
+	local db = ns.CopySaved(type(FireAuctionDB) == "table" and FireAuctionDB or {})
 	UnpackRest(db)
 	-- "Leave one at the seed price" became "leave N under Up to": off stays off.
 	if db.quickBuyLeaveSeed == false and db.quickBuyLeave == nil then db.quickBuyLeave = 0 end
