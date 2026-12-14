@@ -765,6 +765,37 @@ local function PlaceTriangle(t, rel, point, ax, ay, bx, by, cx, cy)
 	return true
 end
 
+-- The polygon pts (x1, y1, x2, y2, ...) cut to the square -half..half: the
+-- mask only cuts inside its own square (past it, its edge is stretched out).
+local function ClipToSquare(pts, half)
+	for edge = 1, 4 do
+		local n = #pts
+		if n < 6 then return pts end
+		local axis = edge <= 2 and 1 or 2          -- 1: x, 2: y
+		local sign = edge % 2 == 1 and 1 or -1     -- keep sign * value <= half
+		local out = {}
+		local px, py = pts[n - 1], pts[n]
+		local pin = sign * (axis == 1 and px or py) <= half
+		for i = 1, n, 2 do
+			local x, y = pts[i], pts[i + 1]
+			local inside = sign * (axis == 1 and x or y) <= half
+			if inside ~= pin then
+				local a, b = axis == 1 and px or py, axis == 1 and x or y
+				local k = (sign * half - a) / (b - a)
+				out[#out + 1] = px + (x - px) * k
+				out[#out + 1] = py + (y - py) * k
+			end
+			if inside then
+				out[#out + 1] = x
+				out[#out + 1] = y
+			end
+			px, py, pin = x, y, inside
+		end
+		pts = out
+	end
+	return pts
+end
+
 local function NewTriangle(parent, masked)
 	local t = parent:CreateTexture(nil, "ARTWORK")
 	t:SetTexture(TRIANGLE, "CLAMP", "CLAMP", "LINEAR")
@@ -893,13 +924,19 @@ local function Draw()
 				if q.point then
 					local size = SPOT_YARDS * perYard
 					local sx, sy = ox + q.x0 * ux + q.y0 * vx, oy + q.x0 * uy + q.y0 * vy
-					if sqrt(sx * sx + sy * sy) - size < half then
+					-- (cut to the minimap's square, as the triangles)
+					local left, right = max(sx - size, -half), min(sx + size, half)
+					local bottom, top = max(sy - size, -half), min(sy + size, half)
+					if sqrt(sx * sx + sy * sy) - size < half and right > left and top > bottom then
 						nSpots = nSpots + 1
 						local t = GetSpot(nSpots)
 						t:SetVertexColor(r, g, b, ALPHA)
-						t:SetSize(size * 2, size * 2)
 						t:ClearAllPoints()
-						t:SetPoint("CENTER", Minimap, "CENTER", sx, sy)
+						t:SetPoint("TOPLEFT", Minimap, "CENTER", left, top)
+						t:SetPoint("BOTTOMRIGHT", Minimap, "CENTER", right, bottom)
+						local s2 = size * 2
+						t:SetTexCoord((left - sx + size) / s2, (right - sx + size) / s2,
+							(sy + size - top) / s2, (sy + size - bottom) / s2)
 						t:Show()
 						d.spot = size
 						drawn[#drawn + 1] = d
@@ -919,11 +956,20 @@ local function Draw()
 							local far = min(ax, bx, tx) > half or max(ax, bx, tx) < -half
 								or min(ay, by, ty) > half or max(ay, by, ty) < -half
 							if not far then
-								local t = GetTri(nTris + 1)
-								if PlaceTriangle(t, Minimap, "CENTER", ax, ay, bx, by, tx, ty) then
-									nTris = nTris + 1
-									t:SetVertexColor(r, g, b, ALPHA)
-									t:Show()
+								local pts = { ax, ay, bx, by, tx, ty }
+								if max(math.abs(ax), math.abs(bx), math.abs(tx),
+									math.abs(ay), math.abs(by), math.abs(ty)) > half then
+									pts = ClipToSquare(pts, half)
+								end
+								-- (what's left: a fan of triangles from its first corner)
+								for i = 3, #pts - 3, 2 do
+									local t = GetTri(nTris + 1)
+									if PlaceTriangle(t, Minimap, "CENTER", pts[1], pts[2],
+										pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) then
+										nTris = nTris + 1
+										t:SetVertexColor(r, g, b, ALPHA)
+										t:Show()
+									end
 								end
 							end
 						end
