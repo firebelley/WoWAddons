@@ -740,11 +740,17 @@ end
 -- Stretches the triangle texture t into the triangle a, b, c (offsets from
 -- point on rel, y up): t covers the triangle's box, and its texture
 -- coordinates are turned so the texture's triangle lands on a, b, c.
--- False if the triangle is too thin to draw.
-local function PlaceTriangle(t, rel, point, ax, ay, bx, by, cx, cy)
+-- False if the triangle is too thin to draw. clip: only draw within
+-- -clip..clip (the box is cut, the triangle drawn as it was within it).
+local function PlaceTriangle(t, rel, point, ax, ay, bx, by, cx, cy, clip)
 	local left, right = min(ax, bx, cx), max(ax, bx, cx)
 	local bottom, top = min(ay, by, cy), max(ay, by, cy)
 	if right - left < 0.01 or top - bottom < 0.01 then return false end
+	if clip then
+		left, right = max(left, -clip), min(right, clip)
+		bottom, top = max(bottom, -clip), min(top, clip)
+		if right - left < 0.01 or top - bottom < 0.01 then return false end
+	end
 	local e1x, e1y, e2x, e2y = bx - ax, by - ay, cx - ax, cy - ay
 	local det = e1x * e2y - e1y * e2x
 	if math.abs(det) < 1e-6 then return false end
@@ -763,37 +769,6 @@ local function PlaceTriangle(t, rel, point, ax, ay, bx, by, cx, cy)
 	t:SetPoint("BOTTOMRIGHT", rel, point, right, bottom)
 	t:SetTexCoord(ulx, uly, llx, lly, urx, ury, lrx, lry)
 	return true
-end
-
--- The polygon pts (x1, y1, x2, y2, ...) cut to the square -half..half: the
--- mask only cuts inside its own square (past it, its edge is stretched out).
-local function ClipToSquare(pts, half)
-	for edge = 1, 4 do
-		local n = #pts
-		if n < 6 then return pts end
-		local axis = edge <= 2 and 1 or 2          -- 1: x, 2: y
-		local sign = edge % 2 == 1 and 1 or -1     -- keep sign * value <= half
-		local out = {}
-		local px, py = pts[n - 1], pts[n]
-		local pin = sign * (axis == 1 and px or py) <= half
-		for i = 1, n, 2 do
-			local x, y = pts[i], pts[i + 1]
-			local inside = sign * (axis == 1 and x or y) <= half
-			if inside ~= pin then
-				local a, b = axis == 1 and px or py, axis == 1 and x or y
-				local k = (sign * half - a) / (b - a)
-				out[#out + 1] = px + (x - px) * k
-				out[#out + 1] = py + (y - py) * k
-			end
-			if inside then
-				out[#out + 1] = x
-				out[#out + 1] = y
-			end
-			px, py, pin = x, y, inside
-		end
-		pts = out
-	end
-	return pts
 end
 
 local function NewTriangle(parent, masked)
@@ -956,20 +931,13 @@ local function Draw()
 							local far = min(ax, bx, tx) > half or max(ax, bx, tx) < -half
 								or min(ay, by, ty) > half or max(ay, by, ty) < -half
 							if not far then
-								local pts = { ax, ay, bx, by, tx, ty }
-								if max(math.abs(ax), math.abs(bx), math.abs(tx),
-									math.abs(ay), math.abs(by), math.abs(ty)) > half then
-									pts = ClipToSquare(pts, half)
-								end
-								-- (what's left: a fan of triangles from its first corner)
-								for i = 3, #pts - 3, 2 do
-									local t = GetTri(nTris + 1)
-									if PlaceTriangle(t, Minimap, "CENTER", pts[1], pts[2],
-										pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) then
-										nTris = nTris + 1
-										t:SetVertexColor(r, g, b, ALPHA)
-										t:Show()
-									end
+								-- (cut to the minimap's square: the mask only cuts inside
+								-- its own square, past it its edge is stretched out)
+								local t = GetTri(nTris + 1)
+								if PlaceTriangle(t, Minimap, "CENTER", ax, ay, bx, by, tx, ty, half) then
+									nTris = nTris + 1
+									t:SetVertexColor(r, g, b, ALPHA)
+									t:Show()
 								end
 							end
 						end
