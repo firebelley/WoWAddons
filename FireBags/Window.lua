@@ -296,6 +296,111 @@ end
 -- per row (option), as tall as its rows option. The slots are in a scroll
 -- area (self.fbContent; buttons go in it), with a scrollbar when they don't fit.
 ---------------------------------------------------------------------------
+---------------------------------------------------------------------------
+-- The order of a window's sections, yours to change: each special bag (quiver,
+-- soul bag, reagent bag, keyring...) is moved up or down with the arrows on its
+-- title; your main bags (with their categories) move as one. Pinned stays on
+-- top. ns.db.sectionOrder[where] = { key, ... } ("main" for the main bags).
+---------------------------------------------------------------------------
+local function UnitOf(section)
+	if section.key == "pinned" or section.key == "filter" then return nil end
+	if section.family ~= 0 then return section.key end
+	return "main"
+end
+
+function Window:OrderSections(sections)
+	local where = self.catWhere
+	if not where then return sections end
+	local saved = ns.db.sectionOrder and ns.db.sectionOrder[where] or {}
+	local rank = {}
+	for i, key in ipairs(saved) do rank[key] = i end
+
+	local top, units, byKey = {}, {}, {}
+	for _, section in ipairs(sections) do
+		local key = UnitOf(section)
+		if not key then
+			top[#top + 1] = section
+		else
+			if not byKey[key] then
+				byKey[key] = {}
+				units[#units + 1] = { key = key, default = #units + 1 }
+			end
+			table.insert(byKey[key], section)
+		end
+	end
+	-- (Ones not placed yet keep their usual place, after the placed ones.)
+	table.sort(units, function(a, b)
+		local ra, rb = rank[a.key] or (1000 + a.default), rank[b.key] or (1000 + b.default)
+		return ra < rb
+	end)
+
+	local result, order = top, {}
+	for i, unit in ipairs(units) do
+		order[i] = unit.key
+		local list = byKey[unit.key]
+		-- (The main bags under something else: titled, to tell them apart.)
+		if unit.key == "main" and i > 1 and not list[1].title then
+			list[1].title = where == "bank" and "Bank" or "Bags"
+		end
+		for _, section in ipairs(list) do result[#result + 1] = section end
+		-- The arrows, on a special bag's title (when there's somewhere to go).
+		if unit.key ~= "main" and #units > 1 and list[1].title then
+			list[1].move = { up = i > 1, down = i < #units }
+			list[1].moveKey = unit.key
+		end
+	end
+	self.fbSectionOrder = order
+	return result
+end
+
+-- Move a section (its key) one place up (-1) or down (1).
+function Window:MoveSection(key, delta)
+	local order = self.fbSectionOrder
+	if not order then return end
+	for i, k in ipairs(order) do
+		if k == key then
+			local j = i + delta
+			if j < 1 or j > #order then return end
+			order[i], order[j] = order[j], order[i]
+			ns.db.sectionOrder = ns.db.sectionOrder or {}
+			local copy = {}
+			for n, v in ipairs(order) do copy[n] = v end
+			ns.db.sectionOrder[self.catWhere] = copy
+			self:RequestRefresh()
+			return
+		end
+	end
+end
+
+local ARROW_UP = "Interface\\Buttons\\UI-ScrollBar-ScrollUpButton-Up"
+local ARROW_DOWN = "Interface\\Buttons\\UI-ScrollBar-ScrollDownButton-Up"
+local ARROW_SIZE = 18
+
+local function Arrow(h, texture, delta, tip)
+	local a = CreateFrame("Button", nil, h)
+	a:SetSize(ARROW_SIZE, ARROW_SIZE)
+	a:SetNormalTexture(texture)
+	a:SetHighlightTexture("Interface\\Buttons\\UI-ScrollBar-ScrollUpButton-Highlight", "ADD")
+	a:SetScript("OnClick", function()
+		if h.moveKey then h.fbWindow:MoveSection(h.moveKey, delta) end
+	end)
+	a:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(tip)
+		GameTooltip:Show()
+	end)
+	a:SetScript("OnLeave", GameTooltip_Hide)
+	a:Hide()
+	return a
+end
+
+-- Shows the arrows while the mouse is over the title (set by LayoutSections).
+local function ShowArrows(h)
+	local over = h.move and h:IsMouseOver(4, -2, 0, 0) or false
+	h.up:SetShown(over and h.move.up)
+	h.down:SetShown(over and h.move.down)
+end
+
 -- A section's title: its name, how full it is, and a hairline to the right
 -- edge. A Button, so the grouped All Items' titles take dropped items
 -- (section.dropId, Categories.lua).
@@ -315,11 +420,17 @@ function Window:Header(i)
 	h.hint:SetPoint("LEFT", h, "TOPLEFT", 4, -SECTION_TITLE - SLOT / 2)
 	h.fbWindow = self
 	ns.Categories.SetupHeader(h)
+	-- (Special bags: up/down arrows after the title, while hovered.)
+	h.up = Arrow(h, ARROW_UP, -1, "Move up")
+	h.up:SetPoint("LEFT", h.text, "RIGHT", 4, 0)
+	h.down = Arrow(h, ARROW_DOWN, 1, "Move down")
+	h.down:SetPoint("LEFT", h.up, "RIGHT", -2, 0)
 	self.headers[i] = h
 	return h
 end
 
 function Window:LayoutSections(sections, acquire)
+	sections = self:OrderSections(sections)
 	local m = self.metrics
 	local cols = ns.db[self.opts.columnsKey]
 	local SPACING = ns.db.slotSpacing or SPACING
@@ -379,6 +490,12 @@ function Window:LayoutSections(sections, acquire)
 				header.text:SetText(text)
 				header.dropId = section.dropId
 				header:EnableMouse(section.dropId ~= nil)
+				header.move, header.moveKey = section.move, section.moveKey
+				header:SetScript("OnUpdate", section.move and ShowArrows or nil)
+				if not section.move then
+					header.up:Hide()
+					header.down:Hide()
+				end
 				header.hint:Hide()
 				header:SetHeight(SECTION_TITLE)
 				header:Show()
@@ -391,7 +508,9 @@ function Window:LayoutSections(sections, acquire)
 			local full = n > cols or hint
 			local span = full and cols or math.max(n, 1)
 			local w = full and gridWidth or (span * SLOT + (span - 1) * SPACING)
-			if header and not full then w = math.max(w, header.text:GetStringWidth() + 12) end
+			if header and not full then
+				w = math.max(w, header.text:GetStringWidth() + 12 + (section.move and 2 * ARROW_SIZE or 0))
+			end
 			if w > gridWidth then full, w = true, gridWidth end
 
 			-- Beside the last section, or on a new row.
