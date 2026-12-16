@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: FireGathering
+## Notes: Hover a herb or vein to see what it sells for at auction and the chance of each drop, learned from your own gathering. /fg: what you've gathered.
+## IconTexture: Interface\Icons\INV_Ore_Thorium_02
+## Author: Firebelley
+## Version: 0.1.0
+## OptionalDeps: FireAuction
+## SavedVariables: FireGatheringDB
+
+Core.lua
+Nodes.lua
+Learn.lua
+Tooltip.lua
