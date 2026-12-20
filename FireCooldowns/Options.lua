@@ -1,6 +1,6 @@
 -- Options > AddOns > FireCooldowns (or /fcd). A self-drawn ("canvas") page,
 -- so the game's settings search never runs into it (see FireProcs/Options.lua).
---   Show: the list on screen and the sound.
+--   Show: the list on screen, the sound and the minimap button.
 --   Track: everything found (crafts with a cooldown, and what you've used
 --   this session with one), off until you turn it on; yours (added below)
 --   can be removed.
@@ -89,6 +89,7 @@ local function Build()
 	Checkbox("alts", "Other characters", "Their cooldowns too, with their name.", 20)
 	Checkbox("readyOnly", "Only when ready", "Hide cooldowns still counting down.", 20)
 	Checkbox("sound", "Sound", "When a cooldown is ready.")
+	Checkbox("minimap", "Minimap button", "Click it for your crafts' cooldowns on every character.")
 	y = y - 12
 
 	-------------------------------------------------------------------------

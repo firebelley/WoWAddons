@@ -137,6 +137,7 @@ local function Items()
 end
 
 function Display.Refresh()
+	ns.MinimapButton.Refresh() -- (its badge counts the same cooldowns)
 	if not frame then return end
 	local items = ns.db.shown and Items() or {}
 	if editing and ns.db.shown and #items == 0 then items = SAMPLE end

@@ -9,5 +9,6 @@
 FireEditMode.lua
 Core.lua
 Display.lua
+MinimapButton.lua
 EditMode.lua
 Options.lua

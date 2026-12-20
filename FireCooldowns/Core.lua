@@ -16,6 +16,7 @@ local DEFAULTS = {
 	alts = true,       -- ...with other characters' cooldowns
 	readyOnly = false, -- ...only the ready ones
 	sound = true,
+	minimap = true,    -- the button on the minimap (MinimapButton.lua)
 }
 
 local REAL_MIN = 60 -- shorter cooldowns are the global cooldown, not worth tracking
@@ -38,6 +39,8 @@ local KNOWN = {
 	25146, -- Transmute: Elemental Fire
 	18560, -- Mooncloth
 }
+local KNOWN_SET = {}
+for _, id in ipairs(KNOWN) do KNOWN_SET[id] = true end
 
 local db, me -- FireCooldownsDB, and this character's entry in it
 
@@ -81,6 +84,15 @@ local function Knows(id)
 	return false
 end
 
+-- GetTime() counts from when the PC started, so a cooldown begun before that
+-- (Mooncloth crafted yesterday) comes back starting 2^32 ms (~49.7 days) late.
+local WRAP = 2 ^ 32 / 1000
+
+local function Unwrap(start)
+	if start - GetTime() > WRAP / 2 then return start - WRAP end
+	return start
+end
+
 -- Seconds left and the cooldown's full length, or nil when the game won't say
 -- (cooldowns are hidden from addons in combat). 0 = ready. Items' use
 -- cooldowns read the same way, through the spell the item casts.
@@ -97,7 +109,7 @@ local function SpellCooldown(id)
 	if start == nil or duration == nil or Secret(start) or Secret(duration) then return nil end
 	if enabled == false or enabled == 0 then return nil end -- starts once something else ends
 	if start <= 0 or duration <= 0 then return 0, 0 end
-	return math.max(0, start + duration - GetTime()), duration
+	return math.max(0, Unwrap(start) + duration - GetTime()), duration
 end
 
 ---------------------------------------------------------------------------
@@ -133,7 +145,7 @@ local function ItemCooldown(itemID)
 	if not ok or start == nil or duration == nil or Secret(start) or Secret(duration) then return nil end
 	if enabled == false or enabled == 0 then return nil end
 	if start <= 0 or duration <= 0 then return 0, 0 end
-	return math.max(0, start + duration - GetTime()), duration
+	return math.max(0, Unwrap(start) + duration - GetTime()), duration
 end
 
 -- Remembers which spell an item casts (db.itemSpells), so casting it counts
@@ -191,11 +203,22 @@ local function IsCraft(id)
 	return false
 end
 
+-- A craft's cooldown (the minimap button lists these). Marked once known, so
+-- an alt's recipes count while you play someone else.
+function ns.IsCraft(id, e)
+	if e.craft or e.test or KNOWN_SET[id] then return true end
+	if type(id) == "number" and IsCraft(id) then
+		e.craft = true
+		return true
+	end
+	return false
+end
+
 ---------------------------------------------------------------------------
 -- Saved cooldowns: db.chars[GUID] = { name, class, cds = { [key] = entry } }
 -- (key: spell ID, "item:<itemID>", or "test")
 -- entry = { name, icon, readyAt (server time; 0 = ready), told (ready was
--- announced), test (the pretend one from /fcd test) }
+-- announced), craft (a recipe's), test (the pretend one from /fcd test) }
 -- db.custom[key] = true: added by you. db.on[name] = true: turned on.
 -- Turning on goes by the name before any ":", so "Transmute" covers them all.
 ---------------------------------------------------------------------------
@@ -454,9 +477,11 @@ local function CheckCast(spellID, castAt)
 		end
 	end
 	if not running then return end
-	if me.cds[id] or (not item and IsCraft(id)) then
+	local craft = not item and IsCraft(id)
+	if me.cds[id] or craft then
 		local e = Track(id)
 		if not e then return end
+		if craft then e.craft = true end
 		SetLeft(e, left, duration)
 		ns.Display.Refresh()
 	else
@@ -483,6 +508,7 @@ local function ScanRecipes()
 		if left and left > REAL_MIN then
 			local e = Track(id)
 			if e then
+				e.craft = true
 				SetLeft(e, left)
 				added = true
 			end
@@ -758,6 +784,15 @@ frame:SetScript("OnEvent", function(_, event, unit, _, spellID)
 		for k, v in pairs(DEFAULTS) do
 			if db[k] == nil then db[k] = v end
 		end
+		-- Times saved before the wrap fix: no cooldown runs for weeks.
+		local now = Now()
+		for _, c in pairs(db.chars) do
+			for _, e in pairs(c.cds) do
+				if e.readyAt and e.readyAt - now > WRAP / 2 then
+					e.readyAt = e.readyAt - math.floor(WRAP + 0.5)
+				end
+			end
+		end
 		ns.db = db
 		local guid = UnitGUID("player")
 		me = db.chars[guid] or { cds = {} }
@@ -786,6 +821,7 @@ frame:SetScript("OnEvent", function(_, event, unit, _, spellID)
 		ns.Display.Init()
 		ns.EditMode.Init()
 		ns.Options.Init()
+		ns.MinimapButton.Init()
 		ScanBags()
 		C_Timer.After(5, function() Check(true) end) -- once the game has sent the cooldowns
 		C_Timer.NewTicker(TICK, function() Check(false) end)
