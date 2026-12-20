@@ -101,6 +101,21 @@ ns.On("ADDON_LOADED", function(name)
 	db.positions = db.positions or {}
 	db.chars = db.chars or {} -- per-character data (bank snapshots)
 	db.vendorItems = db.vendorItems or {} -- [itemID] = true for items merchants sell (Crafting.lua)
+	-- Section order was for the whole account; it's per character now
+	-- (Window.lua): each character starts from the old one.
+	if db.sectionOrder then
+		for _, char in pairs(db.chars) do
+			if type(char) == "table" and not char.sectionOrder then
+				char.sectionOrder = {}
+				for where, list in pairs(db.sectionOrder) do
+					local copy = {}
+					for i, v in ipairs(list) do copy[i] = v end
+					char.sectionOrder[where] = copy
+				end
+			end
+		end
+		db.sectionOrder = nil
+	end
 
 	-- Older versions saved a single window position.
 	if db.position then

@@ -2,8 +2,51 @@
 local _, ns = ...
 local IB = ns.ItemButtons
 
--- Special bags whose title shows how much they hold, by bag family.
+-- Special bags whose title shows how much they hold, by bag family; for
+-- quivers and ammo pouches, how many more fill them too.
 local COUNT_WORDS = { [1] = "arrows", [2] = "bullets", [4] = "shards" }
+local AMMO = { [1] = true, [2] = true }
+
+local function MaxStack(id)
+	local fn = C_Item and C_Item.GetItemMaxStackSizeByID
+	local max = fn and fn(id) or select(8, ns.API.GetItemInfo(id))
+	return max and max > 0 and max or nil
+end
+
+-- How many of the ammo you use (equipped; else what the bag holds most of) it
+-- takes to fill the bag: the rest of its stacks, and a full stack per empty slot.
+local function AmmoMissing(section)
+	local equipped = GetInventoryItemID and GetInventoryItemID("player", INVSLOT_AMMO or 0)
+	local held, most = {}, nil
+	for _, entry in ipairs(section.bags) do
+		for slot = 1, entry.numSlots do
+			local info = ns.API.GetSlotInfo(entry.bag, slot)
+			if info and info.itemID then
+				held[info.itemID] = (held[info.itemID] or 0) + (info.stackCount or 1)
+				if not most or held[info.itemID] > held[most] then most = info.itemID end
+			end
+		end
+	end
+	local id = (equipped and (held[equipped] or not most)) and equipped or most
+	local max = id and MaxStack(id)
+	if not max then return 0 end
+	local missing = 0
+	for _, entry in ipairs(section.bags) do
+		for slot = 1, entry.numSlots do
+			local info = ns.API.GetSlotInfo(entry.bag, slot)
+			if not info then
+				missing = missing + max
+			elseif info.itemID == id then
+				missing = missing + math.max(0, max - (info.stackCount or 1))
+			end
+		end
+	end
+	return missing
+end
+
+local function Number(n)
+	return BreakUpLargeNumbers and BreakUpLargeNumbers(n) or n
+end
 
 local function AddTotals(sections)
 	for _, section in ipairs(sections) do
@@ -16,8 +59,11 @@ local function AddTotals(sections)
 					if info then total = total + (info.stackCount or 1) end
 				end
 			end
-			local n = BreakUpLargeNumbers and BreakUpLargeNumbers(total) or total
-			section.extra = n .. " " .. word
+			section.extra = Number(total) .. " " .. word
+			local missing = AMMO[section.family] and AmmoMissing(section) or 0
+			if missing > 0 then
+				section.extra = section.extra .. "  " .. Number(missing) .. " missing"
+			end
 		end
 	end
 end

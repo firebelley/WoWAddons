@@ -300,8 +300,19 @@ end
 -- The order of a window's sections, yours to change: each special bag (quiver,
 -- soul bag, reagent bag, keyring...) is moved up or down with the arrows on its
 -- title; your main bags (with their categories) move as one. Pinned stays on
--- top. ns.db.sectionOrder[where] = { key, ... } ("main" for the main bags).
+-- top. Each character has their own (their bags differ):
+-- ns.db.chars[character].sectionOrder[where] = { key, ... } ("main" for the
+-- main bags). A bag that's not there now (taken off) keeps its place in it.
 ---------------------------------------------------------------------------
+local function SavedOrder(where, create)
+	local char = ns.db.chars and ns.CharacterKey and ns.db.chars[ns.CharacterKey()]
+	if not char then return create and {} or nil end
+	if create then
+		char.sectionOrder = char.sectionOrder or {}
+		char.sectionOrder[where] = char.sectionOrder[where] or {}
+	end
+	return char.sectionOrder and char.sectionOrder[where]
+end
 local function UnitOf(section)
 	if section.key == "pinned" or section.key == "filter" then return nil end
 	if section.family ~= 0 then return section.key end
@@ -311,7 +322,7 @@ end
 function Window:OrderSections(sections)
 	local where = self.catWhere
 	if not where then return sections end
-	local saved = ns.db.sectionOrder and ns.db.sectionOrder[where] or {}
+	local saved = SavedOrder(where) or {}
 	local rank = {}
 	for i, key in ipairs(saved) do rank[key] = i end
 
@@ -362,10 +373,23 @@ function Window:MoveSection(key, delta)
 			local j = i + delta
 			if j < 1 or j > #order then return end
 			order[i], order[j] = order[j], order[i]
-			ns.db.sectionOrder = ns.db.sectionOrder or {}
-			local copy = {}
-			for n, v in ipairs(order) do copy[n] = v end
-			ns.db.sectionOrder[self.catWhere] = copy
+			-- Into the saved list: the bags here now take the places they had
+			-- in it (new ones at the end); ones not here keep theirs.
+			local saved = SavedOrder(self.catWhere, true)
+			local here = {}
+			for _, v in ipairs(order) do here[v] = true end
+			local inSaved = {}
+			for _, v in ipairs(saved) do inSaved[v] = true end
+			for _, v in ipairs(order) do
+				if not inSaved[v] then saved[#saved + 1] = v end
+			end
+			local n = 0
+			for idx, v in ipairs(saved) do
+				if here[v] then
+					n = n + 1
+					saved[idx] = order[n]
+				end
+			end
 			self:RequestRefresh()
 			return
 		end
