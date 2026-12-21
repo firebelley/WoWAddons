@@ -133,6 +133,12 @@ ns.On("ADDON_LOADED", function(name)
 		db.refused = nil
 		db.settingsVersion = 3
 	end
+	-- v4: reagents whose move into the reagent bag was checked too soon were
+	-- remembered as never fitting one (Linen Cloth, Peacebloom...).
+	if db.settingsVersion < 4 then
+		db.refused = nil
+		db.settingsVersion = 4
+	end
 	-- Sorting is always FireBags' own now (no "Sort with" choice).
 	db.sortMode, db.blizzardBankOnce = nil, nil
 	ns.db = db

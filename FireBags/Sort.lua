@@ -736,7 +736,7 @@ local function Step(state)
 
 	-- If the last move into a special bag didn't happen (the bag refused the
 	-- item), don't try that item again this sort.
-	state:CheckLastMove()
+	if state:CheckLastMove(changed) then return "wait" end
 
 	-- Moves that change nothing (a bag refusing items it was thought to take)
 	-- would be planned again and again: a few rounds of that and it stops.
@@ -791,12 +791,18 @@ sorter:Hide()
 -- special bag group and its empty slot, when one is being filled.
 function sorter:Track(from, record, into, to)
 	self.lastMove = { bag = from[1], slot = from[2], link = record.link, count = record.count, id = record.id,
-		into = into, to = to }
+		into = into, to = to, at = GetTime() }
 end
 
-function sorter:CheckLastMove()
+-- changed: the bags look different from the last read. Returns true while
+-- it's too soon to tell.
+function sorter:CheckLastMove(changed)
 	local last = self.lastMove
 	if not last then return end
+	-- The bags can be read after a move unlocks but before they show it: a
+	-- move that went through would look refused (and be saved as never
+	-- fitting). Judge once they've changed, or after a second.
+	if not changed and GetTime() - last.at < 1 then return true end
 	self.lastMove = nil
 	local refused
 	if last.to then
