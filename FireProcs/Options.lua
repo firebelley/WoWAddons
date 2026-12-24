@@ -362,7 +362,7 @@ local function BuildProcs()
 		function()
 			local db, list, added = ns.db, {}, {}
 			local function Add(name)
-				if added[name] then return end
+				if added[name] or ns.IsInternal(name) then return end
 				added[name] = true
 				list[#list + 1] = {
 					key = name, checked = not db.muted[name],

@@ -42,10 +42,15 @@ local function IsPlace(name)
 	return places[name] == true
 end
 
--- Internal effects with no real name ("LOGINEFFECT"): no lowercase letters.
+-- Internal effects, not meant for players: no real name ("LOGINEFFECT": no
+-- lowercase letters), or marked so by Blizzard - "[DNT] Ombassa Trigger",
+-- "(DNT) Darkness Effect" (do not translate; also DND, do not display) and
+-- "Quest - Temporal Parasite Summon #2". Quest areas set these off on you.
+-- (Not "Trigger" by itself: a real proc could have that in its name.)
 local function IsInternal(name)
-	return not name:find("%l")
+	return not name:find("%l") or name:find("%f[%w]DN[TD]%f[%W]") ~= nil or name:find("^Quest %- ") ~= nil
 end
+ns.IsInternal = IsInternal
 
 local function TooFrequent(name, now)
 	if now - (lastSeen[name] or -100) < DEDUPE then return false end
