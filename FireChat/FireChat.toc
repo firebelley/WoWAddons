@@ -7,4 +7,5 @@
 ## SavedVariables: FireChatDB
 
 Core.lua
+EditMode.lua
 Options.lua

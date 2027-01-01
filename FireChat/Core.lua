@@ -14,6 +14,8 @@ local ADDON, ns = ...
 local DEFAULTS = {
 	hoverOnly = true, -- tabs and buttons only while the mouse is over the chat
 	outline = true,   -- outlined text instead of a drop shadow
+	-- bgAlpha: background opacity, 0-1. Unset until changed in Edit Mode: the
+	-- window keeps Blizzard's background and its own opacity.
 }
 local LINE_SPACING = 2
 local FADE_IN, FADE_OUT = 0.15, 0.4 -- seconds
@@ -168,6 +170,50 @@ local function ApplyFont(cf)
 end
 
 -------------------------------------------------------------------------------
+-- Background. Blizzard keeps the opacity in a field on the chat frame that its
+-- fade code reads, so an addon can't set it there without tainting the fade.
+-- Once the slider (EditMode.lua) is used, Blizzard's texture is emptied (it
+-- stays as the anchor for tabs and buttons) and ours is drawn there instead.
+-------------------------------------------------------------------------------
+local BG_FILE = "Interface\\ChatFrame\\ChatFrameBackground"
+local bgAlpha -- as shown now; db.bgAlpha is as saved. nil: Blizzard's own
+
+local function ApplyBackground(cf)
+	local s, blizz = skinned[cf], cf.Background
+	if not (s and blizz) then return end
+	if not bgAlpha then
+		if s.bg and s.bg:IsShown() then
+			s.bg:Hide()
+			blizz:SetTexture(BG_FILE)
+		end
+		return
+	end
+	if not s.bg then
+		s.bg = cf:CreateTexture(nil, "BACKGROUND")
+		s.bg:SetTexture(BG_FILE)
+		s.bg:SetAllPoints(blizz)
+	end
+	Blank(blizz)
+	-- The color still comes from the tab's right-click menu.
+	local r, g, b = blizz:GetVertexColor()
+	s.bg:SetVertexColor(r or 0, g or 0, b or 0)
+	s.bg:SetAlpha(bgAlpha)
+	s.bg:Show()
+end
+
+function ns.ShowBackground(alpha)
+	bgAlpha = alpha
+	for cf in pairs(skinned) do ApplyBackground(cf) end
+end
+
+function ns.ShownBackground() return bgAlpha end
+
+-- For the slider: ours, or Blizzard's saved opacity until it's used.
+function ns.GetBackgroundAlpha()
+	return bgAlpha or GetChatWindowInfo and select(6, GetChatWindowInfo(1)) or 0.25
+end
+
+-------------------------------------------------------------------------------
 -- Show/hide tabs and buttons with Blizzard's own mouse-over state.
 -------------------------------------------------------------------------------
 local function Update(cf, instant)
@@ -190,8 +236,7 @@ local function Skin(cf)
 	local s = { tab = _G[name .. "Tab"], buttons = {} }
 	skinned[cf] = s
 
-	-- Window and button-bar borders. The window background stays: it follows
-	-- the opacity set in the tab's right-click menu.
+	-- Window and button-bar borders. For the background see ApplyBackground.
 	for _, k in ipairs(BORDERS) do
 		Kill(_G[name .. k])
 		Kill(_G[name .. "ButtonFrame" .. k])
@@ -225,6 +270,7 @@ local function Skin(cf)
 	end
 
 	ApplyFont(cf)
+	ApplyBackground(cf)
 	Update(cf, true)
 end
 
@@ -361,6 +407,7 @@ local function InstallHooks()
 	Hook("FCF_StartAlertFlash", function(cf) Update(cf) end)
 	Hook("FCF_StopAlertFlash", function(cf) Update(cf) end)
 	Hook("FCFTab_UpdateColors", ColorTab)
+	Hook("FCF_SetWindowColor", ApplyBackground)
 	-- New windows (whispers in their own tab, "New Window").
 	Hook("FCF_OpenTemporaryWindow", SkinAll)
 	Hook("FCF_OpenNewWindow", SkinAll)
@@ -379,6 +426,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
 			if FireChatDB[k] == nil then FireChatDB[k] = v end
 		end
 		ns.db = FireChatDB
+		bgAlpha = ns.db.bgAlpha
 		ns.Options.Init()
 		FitEditModeBox()
 	elseif event == "ADDON_LOADED" and arg1 == "Blizzard_QuickJoin" then
@@ -388,6 +436,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
 		SetupMenuTab()
 		SkinAll()
 		FitEditModeBox()
+		ns.EditMode.Init()
 	end
 end)
 
