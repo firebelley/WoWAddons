@@ -18,10 +18,13 @@ local procs = {}   -- keys of buffs announced as procs (shown in the icon row)
 local lastSignature
 local live = false -- false while taking the silent first look after loading
 local wasRestricted = false
+local fightAt = -100 -- when the last fight started
+ns.On("PLAYER_REGEN_DISABLED", function() fightAt = GetTime() end)
 
 -- In combat, this client hides most buffs from addons (only some spells' buffs
 -- stay readable). Readable ones are handled as usual; hidden ones are assumed
--- unchanged until combat ends, when everything is quietly re-checked.
+-- unchanged until combat ends, when everything is checked again: a proc from
+-- the fight that wasn't noticed then is announced if most of it is left.
 Auras.hidden = 0
 
 -- Returns "proc", "gift" (a long buff from someone else) or nil plus the reason
@@ -54,9 +57,24 @@ local function Describe(a)
 	return ("%s (id %s, from %s, %ss)"):format(a.name, tostring(a.spellId), tostring(a.source), tostring(a.duration))
 end
 
+-- A fight just ended and this proc buff can be read: is it one you gained in
+-- the fight (Rapid Killing, from the kill that ended it) and haven't been told
+-- about? Returns the name to announce it by, or nil plus the reason.
+local function MissedInFight(a, before)
+	-- (A refreshed buff keeps its instance; one gained anew gets another.)
+	if before and (not a.instance or a.instance == before.instance) then return nil, "you had it before the fight" end
+	local left = a.expires - GetTime()
+	if left < a.duration / 2 then return nil, "gained in the fight, but mostly over" end
+	local name = ns.Effects.TalentFor(a.instance) or a.name -- (Quick Shots: announced as Deadly Aspects)
+	if ns.NoticedSince(name, fightAt) or ns.SpellChangedNear(a.expires - a.duration) then
+		return nil, "already noticed in the fight"
+	end
+	return name
+end
+
 function Auras.Update()
 	local restricted = API.AurasRestricted()
-	-- Just left combat: buffs that were hidden reappear, but they aren't new.
+	-- Just left combat: buffs that were hidden reappear, most of them not new.
 	local resync = wasRestricted and not restricted
 	wasRestricted = restricted
 
@@ -109,6 +127,19 @@ function Auras.Update()
 				elseif ns.Proc(a.name, a.icon, "aura", a.gift and "detectGifts" or "detectBuffs") then
 					ns.Trace("buff " .. Describe(a) .. " announced")
 					if a.duration <= STAY_MAX then procs[key] = true end
+				end
+			end
+		end
+	end
+	if live and resync and Spells.count > 0 then
+		for key, a in pairs(now) do
+			if not a.gift and a.duration <= STAY_MAX and not Spells.WasRecentlyCast(a.name, a.spellId) then
+				local name, why = MissedInFight(a, present[key])
+				if not name then
+					ns.Trace("buff " .. Describe(a) .. " skipped after the fight: " .. why)
+				elseif ns.Proc(name, a.icon, "aura", "detectBuffs") then
+					ns.Trace("buff " .. Describe(a) .. " announced: gained in the fight")
+					procs[key] = true
 				end
 			end
 		end

@@ -14,7 +14,16 @@
 --   Aspects' Quick Shots): your Auto Shots are timed. Casting and moving only
 --   ever delay a shot, so shots exactly that much closer together than your
 --   normal speed (read out of combat) can only be the haste.
+-- - melee attack speed ("increasing melee attack speed by 30%": Deadly
+--   Aspects' Quick Strikes): the game says when you swing and how long that
+--   swing takes, so one exactly that much shorter than the last is the haste.
+--   It also says when your attack speed changes (not to what): a buff that
+--   comes with your swing and changes it is the haste too, known at once.
 -- - spells becoming free, instant or faster: Changes.lua, already.
+-- Some talents need no measuring: "when you kill a non-trivial enemy... you
+-- gain Rapid Killing" happens on every such kill. So when something dies and a
+-- buff appears that moment, you have it. (Never for a talent with a chance to
+-- work on a kill: other buffs come with a kill too, like Thrill of Adventure.)
 -- Others (more crit, more damage, "as if frozen") change nothing an addon can
 -- read in combat: those talents are announced out of combat only.
 -- /fprocs status lists which is which.
@@ -32,8 +41,21 @@ local DEFAULT_LASTS = 10 -- seconds to watch, when the talent doesn't say
 ---------------------------------------------------------------------------
 -- Talents and what they do
 ---------------------------------------------------------------------------
-local talents = {} -- { p = talent, how = "shots"/"spells"/nil, factor, lasts }
+local talents = {} -- { p = talent, how = "shots"/"spells"/"kill"/nil, factor, melee, lasts }
+                     -- factor/melee: ranged/melee attack speed, 1.3 = 30% faster
 local builtFrom, unread
+
+-- Works on every kill: "when you kill a...", "after killing a...", with no
+-- "20% chance" to. ("20% increased critical strike chance" is an effect.)
+local function OnEveryKill(d)
+	return (d:find("when you kill a", 1, true) or d:find("after killing a", 1, true)) and not d:find("%d%% chance")
+end
+
+-- kind: "ranged" or "melee".
+local function SpeedFactor(d, kind)
+	local pct = d:match(kind .. " attack speed by (%d+)%%")
+	return pct and 1 + tonumber(pct) / 100
+end
 
 local function Talents()
 	local passives = Spells.passives
@@ -44,11 +66,13 @@ local function Talents()
 		if p.talent then
 			local d = Spells.PassiveText(p)
 			if d == "" then unread = true end
-			if d:find("chance", 1, true) then
+			if OnEveryKill(d) then
+				talents[#talents + 1] = { p = p, how = "kill", lasts = DEFAULT_LASTS }
+			elseif d:find("chance", 1, true) then
 				local t = { p = p, lasts = tonumber(d:match("for (%d+) sec")) or DEFAULT_LASTS }
-				local pct = d:match("ranged attack speed by (%d+)%%")
-				if pct then
-					t.how, t.factor = "shots", 1 + tonumber(pct) / 100
+				t.factor, t.melee = SpeedFactor(d, "ranged"), SpeedFactor(d, "melee")
+				if t.factor then
+					t.how = "shots"
 				elseif d:find("cast time", 1, true) or d:find("instant", 1, true) or d:find("mana cost", 1, true)
 					or d:find("costs no", 1, true) or d:find("cast faster", 1, true) then
 					t.how = "spells"
@@ -60,12 +84,33 @@ local function Talents()
 	return talents
 end
 
+-- The talent a buff on you (readable: out of combat) belongs to when it's named
+-- differently, by what its tooltip says it does: Quick Shots, "Ranged attack
+-- speed increased by 30%." -> Deadly Aspects (Quick Strikes: melee). Or nil.
+function Effects.TalentFor(instance)
+	local T = C_TooltipInfo
+	if not (instance and T and T.GetUnitBuffByAuraInstanceID) then return nil end
+	local ok, data = pcall(T.GetUnitBuffByAuraInstanceID, "player", instance)
+	if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
+	for _, line in ipairs(data.lines) do
+		local text = line.leftText
+		text = type(text) == "string" and not API.IsSecret(text) and text:lower() or ""
+		local ranged = tonumber(text:match("ranged attack speed increased by (%d+)%%"))
+		local melee = tonumber(text:match("melee attack speed increased by (%d+)%%"))
+		for _, t in ipairs((ranged or melee) and Talents() or {}) do
+			if (ranged and t.factor == 1 + ranged / 100) or (melee and t.melee == 1 + melee / 100) then return t.p.name end
+		end
+	end
+	return nil
+end
+
 -- What happened in your fights this session, kept in the saved data to check
--- how this works out (capped; started over each login).
+-- how this works out (the latest ones; started over each login).
 local LOG_MAX = 400
 local function Log(kind, value)
 	local f = ns.db and ns.db.fightLog
-	if not f or #f >= LOG_MAX then return end
+	if not f then return end
+	if #f >= LOG_MAX then table.remove(f, 1) end
 	f[#f + 1] = ("%.2f %s %s"):format(GetTime(), kind, tostring(value))
 end
 
@@ -74,7 +119,10 @@ end
 ---------------------------------------------------------------------------
 local lastCount       -- buffs on the game's buff bar at its last redraw
 local grewAt = -1     -- when a redraw last showed exactly one more buff
+local gainedAt = -1   -- when a redraw last showed more buffs, however many
 local auraAt = -2     -- when your buffs last changed
+local batchAt = -2    -- when they first changed since the last check
+local killAt = -100   -- when something last died
 local ownCastAt = -100
 local casting = false
 local appeared        -- when the last buff appeared that a talent may explain
@@ -101,6 +149,7 @@ local function OnRedraw()
 	local before, now = lastCount, BuffCount()
 	lastCount = now
 	if before and now and now == before + 1 then grewAt = GetTime() end
+	if before and now and now > before then gainedAt = GetTime() end
 end
 
 ---------------------------------------------------------------------------
@@ -150,12 +199,133 @@ local function Announce(talent, why)
 	ns.Proc(talent.p.name, talent.p.icon, "aura", "detectBuffs")
 end
 
+-- Buffs that came as something died: your on-every-kill talents.
+local KILL_WINDOW = 0.1
+local function WithKill(at) return math.abs(at - killAt) <= KILL_WINDOW end
+
+local function CheckKill()
+	if gainedAt < batchAt or not WithKill(gainedAt) then return end
+	Log("buff", ("appeared %.2f after a kill"):format(gainedAt - killAt))
+	if gainedAt - ownCastAt < OWN_CAST and gainedAt >= ownCastAt then return Log("not by the kill", "you just cast something") end
+	if IsInGroup() and Effects.GroupBuffedYou(gainedAt) then return end
+	for _, t in ipairs(Talents()) do
+		if t.how == "kill" then
+			Log("announce", t.p.name .. ": a buff came with a kill")
+			ns.Trace(t.p.name .. ": a buff came with a kill")
+			ns.Proc(t.p.name, t.p.icon, "aura", "detectBuffs")
+		end
+	end
+end
+
+---------------------------------------------------------------------------
+-- Melee swings
+---------------------------------------------------------------------------
+local SWING_WINDOW = 0.1   -- a buff this close to your swing came with it
+local SWING_SLACK = 0.02   -- how exactly a swing's length has to fit (1.28-1.32 for 1.3)
+local MAIN, OFF, RANGED = 0, 1, 2 -- Enum.PlayerSwingType
+
+local swingLength = {}     -- [swing type] = seconds: your last swing's, or read out of combat
+local lastSwing = -100     -- when you last swung (either hand)
+local spedUpAt, spedUpBy = -100, nil -- when a swing came that much shorter than the one before
+local hasteGain = nil      -- when you last gained a buff that a melee talent may explain
+local speedAt = -100       -- when the game last said your attack speed changed
+local speedEventOK = true  -- false once it said so with nothing changed: no proof then
+
+local function FindMelee(factor)
+	local only, n = nil, 0
+	for _, t in ipairs(Talents()) do
+		if t.melee and (not factor or math.abs(t.melee - factor) <= SWING_SLACK) then only, n = t, n + 1 end
+	end
+	return n == 1 and only or nil
+end
+
+local function AnnounceMelee(talent, why)
+	hasteGain = nil
+	Log("announce", talent.p.name .. ": " .. why)
+	ns.Trace(talent.p.name .. ": " .. why)
+	ns.Proc(talent.p.name, talent.p.icon, "aura", "detectBuffs")
+end
+
+-- A swing shorter by what a talent promises, after you gained a buff.
+local function CheckSpedUp()
+	if not hasteGain or spedUpAt < hasteGain - SWING_WINDOW then return false end
+	local talent = FindMelee(spedUpBy)
+	if not talent or spedUpAt - hasteGain > talent.lasts then return false end
+	AnnounceMelee(talent, ("your swings are %.0f%% faster since a buff appeared"):format((spedUpBy - 1) * 100))
+	return true
+end
+
+local function CheckSwing()
+	if gainedAt < batchAt or not FindMelee() then return end
+	if gainedAt >= ownCastAt and gainedAt - ownCastAt < OWN_CAST then return end -- your own spell's buff
+	hasteGain = gainedAt
+	if CheckSpedUp() then return end
+	local swung, sped = math.abs(gainedAt - lastSwing), math.abs(gainedAt - speedAt)
+	Log("buff", ("appeared %.2f from a swing, %.2f from a speed change"):format(swung, sped))
+	if swung > SWING_WINDOW or sped > SWING_WINDOW or not speedEventOK then return end
+	if IsInGroup() and Effects.GroupBuffedYou(gainedAt) then return end -- (the next swing tells)
+	AnnounceMelee(FindMelee(), "a buff came with your swing and changed your attack speed")
+end
+
+local function OnSwing(length, kind)
+	local t = GetTime()
+	if API.IsSecret(kind) or API.IsSecret(length) or type(length) ~= "number" or length <= 0 then
+		lastSwing = t -- (not seen so far: then only the speed change can tell)
+		return Log("swing", "hidden")
+	end
+	local before = swingLength[kind]
+	swingLength[kind] = length
+	if kind ~= MAIN and kind ~= OFF then return end
+	lastSwing = t
+	Log("swing", ("%s %.3f"):format(kind == MAIN and "main" or "off", length))
+	if before and before / length > 1 + SWING_SLACK then
+		spedUpAt, spedUpBy = t, before / length
+		CheckSpedUp()
+	end
+end
+
+-- Your attack speed, while it can be read. Returns whether it changed.
+local function ReadSwingLengths()
+	if API.AurasRestricted() or not UnitAttackSpeed then return nil end
+	local ok, main, off, ranged = pcall(UnitAttackSpeed, "player")
+	if not ok then return nil end
+	local changed = false
+	local function Keep(kind, v)
+		if API.IsSecret(v) or type(v) ~= "number" or v <= 0 then return end
+		if math.abs((swingLength[kind] or 0) - v) > 0.001 then changed = true end
+		swingLength[kind] = v
+	end
+	Keep(MAIN, main)
+	Keep(OFF, off)
+	Keep(RANGED, ranged)
+	return changed
+end
+
+local function OnAttackSpeed()
+	local t = GetTime()
+	local changed = ReadSwingLengths()
+	if changed == nil then
+		Log("speed", "changed")
+	elseif not changed and t - speedAt > SWING_WINDOW and speedEventOK then
+		-- Said with a buff that didn't change it? Then it can't tell haste from
+		-- other buffs. (Checked next frame: the buff may be told after it.)
+		C_Timer.After(0, function()
+			if auraAt ~= t then return end
+			speedEventOK = false
+			Log("speed", "said to change when it didn't")
+		end)
+	end
+	speedAt = t
+end
+
 local function CheckAppeared()
 	if UnitAffectingCombat("player") then
 		Log("auras", ("changed: hidden %s, bar %s, your cast %.2f before"):format(tostring(API.AurasRestricted()),
 			grewAt >= auraAt and grewAt - auraAt <= CHECK_DELAY and "one longer" or "not longer", auraAt - ownCastAt))
 	end
 	if not API.AurasRestricted() then return end -- (out of combat, Auras.lua sees the buff itself)
+	CheckKill()
+	CheckSwing()
 	if grewAt < auraAt or grewAt - auraAt > CHECK_DELAY then return end
 	if auraAt - ownCastAt < OWN_CAST then return end -- your own spell's buff
 	local shot = lastShot
@@ -167,6 +337,8 @@ local function CheckAppeared()
 	-- next shot has to confirm it.
 	if shot and math.abs(auraAt - shot) <= SAME_MOMENT and IsInGroup() and Effects.GroupBuffedYou(auraAt) then
 		Log("not instant", "a group member cast at that moment")
+	elseif shot and math.abs(auraAt - shot) <= SAME_MOMENT and WithKill(auraAt) then
+		Log("not instant", "something died at that moment")
 	elseif shot and math.abs(auraAt - shot) <= SAME_MOMENT then
 		local only, n = OnlyShotTalent()
 		if only then return Announce(only, "a buff came with an Auto Shot") end
@@ -215,6 +387,7 @@ ns.On("PLAYER_LOGIN", function()
 		OnRedraw()
 	end
 	ReadNormalSpeed()
+	ReadSwingLengths()
 	ns.db.lastFight = nil
 	ns.db.fightLog = {}
 end)
@@ -223,11 +396,31 @@ ns.OnUnit("UNIT_AURA", "player", function()
 	auraAt = GetTime()
 	if queued then return end
 	queued = true
+	batchAt = auraAt
 	C_Timer.After(CHECK_DELAY, QueuedCheck)
 end)
 
+-- Something died: by you or your group, or anything near you (an enemy can die
+-- from your Serpent Sting). Who it was may be hidden; that it happened isn't.
+local function OnDeath(event)
+	return function()
+		if killAt ~= GetTime() then Log("death", event) end
+		killAt = GetTime()
+	end
+end
+ns.On("PARTY_KILL", OnDeath("PARTY_KILL"))
+ns.On("UNIT_DIED", OnDeath("UNIT_DIED"))
+
+ns.On("PLAYER_SWING", OnSwing)
+ns.OnUnit("UNIT_ATTACK_SPEED", "player", OnAttackSpeed)
+ns.On("PLAYER_REGEN_ENABLED", ReadSwingLengths)
+
 ns.OnUnit("UNIT_RANGEDDAMAGE", "player", ReadNormalSpeed)
-ns.On("PLAYER_EQUIPMENT_CHANGED", ReadNormalSpeed)
+ns.On("PLAYER_EQUIPMENT_CHANGED", function()
+	ReadNormalSpeed()
+	wipe(swingLength) -- (another weapon, another length: nothing to compare the next swing with)
+	ReadSwingLengths()
+end)
 ns.On("PLAYER_REGEN_ENABLED", function() Log("fight", "ends") end)
 ns.On("PLAYER_REGEN_DISABLED", function()
 	-- (Neither the last shot - the opening shot fires the same moment the
@@ -327,8 +520,13 @@ function Effects.Describe()
 				or "in combat, by Auto Shot timing" .. (shotsReadable and "" or " (not tried in a fight yet)")
 		elseif t.how == "spells" then
 			how = "in combat, by your spells changing"
+		elseif t.how == "kill" then
+			how = "in combat, as something dies"
 		else
 			how = "out of combat only"
+		end
+		if t.melee then
+			how = (t.how == "shots" and how .. "; " or "") .. "in combat, by your melee swings"
 		end
 		parts[#parts + 1] = ("%s: %s"):format(t.p.name, how)
 	end

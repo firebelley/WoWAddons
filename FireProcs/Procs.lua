@@ -65,6 +65,13 @@ local function TooFrequent(name, now)
 	return #h >= FREQ_COUNT
 end
 
+-- What was noticed when, so a buff first readable after a fight isn't announced
+-- again if the fight already showed it (Auras.lua).
+local noticedAt = {}   -- [name] = when it was last passed to ns.Proc
+local changedAt = -100 -- when a spell of yours last changed by a proc (Changes.lua)
+function ns.NoticedSince(name, t) return (noticedAt[name] or -100) >= t end
+function ns.SpellChangedNear(t) return math.abs(changedAt - t) <= 0.5 end
+
 -- kind: "aura" (a buff you gained), "ready" (an ability lit up) or "event"
 -- (a one-off spell that went off by itself).
 -- setting: the db switch for this kind of detection ("detectBuffs"...), so the
@@ -72,6 +79,8 @@ end
 function ns.Proc(name, icon, kind, setting)
 	local db = ns.db
 	if not db or not name or name == "" then return false end
+	noticedAt[name] = GetTime()
+	if setting == "detectChanges" then changedAt = GetTime() end
 	if setting and db[setting] == false then
 		ns.Trace(("%s: not announced (%s is off in the options)"):format(name, setting))
 		return false

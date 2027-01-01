@@ -7,8 +7,9 @@
 -- looked up, and one that has just appeared is the proc:
 -- - each proc buff seen before, by its spell ID (learned out of combat, by
 --   Auras.lua: Quick Shots, whose talent is called Deadly Aspects);
--- - each talent of yours that works by chance, by its name (Fingers of Frost,
---   whose buff has the talent's name).
+-- - each talent of yours that works by chance, or says you gain a buff of its
+--   own name (Rapid Killing), by its name (Fingers of Frost, whose buff has
+--   the talent's name).
 -- Buffs the game does hide simply come back as nothing: /fprocs status says
 -- which ones those are. (Out of combat, Auras.lua sees every buff anyway.)
 local _, ns = ...
@@ -26,7 +27,8 @@ local up = {}         -- [name or spell ID] = true while that buff is on you
 local explained = {}  -- [name] = true once /fprocs debug has said it's hidden
 local silent = true   -- the first look in a fight only notes what's already there
 
--- Talents that work by chance (their tooltip says so).
+-- Talents that work by chance, or give a buff named after them ("you gain
+-- Rapid Killing"): their tooltip says so.
 local function Names()
 	local passives = Spells.passives
 	if builtFrom ~= passives or unread then
@@ -37,7 +39,9 @@ local function Names()
 			if p.talent then
 				local text = Spells.PassiveText(p)
 				if text == "" then unread = true end
-				if text:find("chance", 1, true) then names[#names + 1] = p end
+				if text:find("chance", 1, true) or text:find("gain " .. p.name:lower(), 1, true) then
+					names[#names + 1] = p
+				end
 			end
 		end
 	end
