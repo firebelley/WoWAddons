@@ -23,9 +23,9 @@ local function Build()
 	about:SetPoint("RIGHT", -16, 0)
 	about:SetJustifyH("LEFT")
 	about:SetText("Shift-click the world map to drop a pin, click it to track it, shift-right-click to remove it. Your group sees your pins if "
-		.. "they have FireWaypoints, and your guild shows on the map. Paste coordinates into the box on the map to drop one there. "
+		.. "they have FireWaypoints, and your guild shows on the map. Paste coordinates into the box on the map, or the pin button under the minimap, to drop pins. "
 		.. "Your group's focused quests show on your map and minimap.")
-	y = y - 48
+	y = y - 58
 
 	local function Checkbox(key, label, tooltip, onChange)
 		local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")

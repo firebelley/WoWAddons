@@ -199,16 +199,18 @@ local function OnMouseUp(_, button)
 end
 
 ---------------------------------------------------------------------------
--- The paste box (the map's top right corner): coordinates in any form drop
--- pins there on the map being looked at - one, or a list one a line (as
--- Wowhead copies them) - at once when pasted, or on Enter when typed. It
--- empties after, ready for the next. Next to it, the Pins menu clears your
--- pins on the map (after asking), or hides and restores your group's there.
+-- Paste boxes: coordinates in any form drop pins - one, or a list one a line
+-- (as Wowhead copies them) - at once when pasted, or on Enter when typed. A
+-- box empties after, ready for the next. One is in the map's top right corner
+-- (pins on the map being looked at), one under the minimap (your zone).
+-- Next to the map's, the Pins menu clears your pins on the map (after
+-- asking), or hides and restores your group's there.
 ---------------------------------------------------------------------------
 
 local BOX_WIDTH = 120
 local MENU_WIDTH = 80
 
+-- box.Map() gives the map the pins go on, or nil and why not.
 local function PlacePasted(box)
 	local text = strtrim(box:GetText() or "")
 	local many = text:find("[\r\n]") ~= nil
@@ -223,9 +225,9 @@ local function PlacePasted(box)
 		if many then Done() end -- (a pasted list: start over; something typed: keep it to fix)
 		return
 	end
-	local map = WM:GetMapID()
-	if not map or not ns.CanPlace(map, 0.5, 0.5) then
-		ns.Print("pins can't go on this map - open a zone's map.")
+	local map, why = box.Map()
+	if not map then
+		ns.Print(why)
 		return Done()
 	end
 	local points = {}
@@ -284,13 +286,12 @@ local function PinsMenu(_, root)
 	restore:SetEnabled(grouped and map ~= nil)
 end
 
-local function CreatePasteBox()
-	local container = WM.GetCanvasContainer and WM:GetCanvasContainer() or WM.ScrollContainer
-	if not container then return end
-	-- On the map's border frame: above the map and its pins.
-	local box = CreateFrame("EditBox", nil, WM.BorderFrame or WM, "InputBoxTemplate")
-	box:SetSize(BOX_WIDTH, 20)
-	box:SetPoint("TOPRIGHT", container, "TOPRIGHT", -10, -6)
+-- A paste box on parent. getMap: the map its pins go on, or nil and why not.
+-- where: a tooltip line saying where they go.
+function ns.CreatePasteBox(parent, width, getMap, where)
+	local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+	box.Map = getMap
+	box:SetSize(width, 20)
 	box:SetAutoFocus(false)
 	-- (lines kept, so a pasted list stays one coordinate a line)
 	box:SetMultiLine(true)
@@ -320,11 +321,24 @@ local function CreatePasteBox()
 	box:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Paste coordinates", 1, 1, 1)
-		GameTooltip:AddLine("One, or a list one a line. Pins drop on this map.", nil, nil, nil, true)
+		GameTooltip:AddLine("One, or a list one a line. " .. where, nil, nil, nil, true)
 		GameTooltip:Show()
 	end)
 	box:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	UpdateHint()
+	return box
+end
+
+local function CreateMapBox()
+	local container = WM.GetCanvasContainer and WM:GetCanvasContainer() or WM.ScrollContainer
+	if not container then return end
+	-- On the map's border frame: above the map and its pins.
+	local box = ns.CreatePasteBox(WM.BorderFrame or WM, BOX_WIDTH, function()
+		local map = WM:GetMapID()
+		if map and ns.CanPlace(map, 0.5, 0.5) then return map end
+		return nil, "pins can't go on this map - open a zone's map."
+	end, "Pins drop on this map.")
+	box:SetPoint("TOPRIGHT", container, "TOPRIGHT", -10, -6)
 
 	-- The Pins menu: the game's dropdown; else a button opening the same menu.
 	local parent = WM.BorderFrame or WM
@@ -364,7 +378,7 @@ local function Setup()
 		sc:HookScript("OnMouseDown", OnMouseDown)
 		sc:HookScript("OnMouseUp", OnMouseUp)
 	end
-	local ok, err = pcall(CreatePasteBox)
+	local ok, err = pcall(CreateMapBox)
 	if not ok and ns.debug then ns.Print("paste box: " .. tostring(err)) end
 	Map.Refresh()
 end

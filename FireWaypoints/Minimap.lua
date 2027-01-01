@@ -161,6 +161,187 @@ end
 
 ns.OnChange(Minimap_.Refresh)
 
+---------------------------------------------------------------------------
+-- The paste button, right of the game's coordinates under the minimap: opens
+-- a paste box over them (addons can't read the clipboard: Ctrl+V into it).
+-- Pasting drops the pins in your zone and closes it.
+---------------------------------------------------------------------------
+
+local PASTE_BUTTON = 16 -- the button's click area
+local PASTE_ICON = 24   -- its pin (the pin's art has space round it)
+local PASTE_GAP = 2     -- between the coordinates and the button
+local PASTE_WIDTH = 110
+local PIN_ATLAS = "Waypoint-MapPin-Untracked"
+local COORDS_TEXT = "^%s*%d+%.?%d*%s*,%s*%d+%.?%d*%s*$" -- "60.5, 54.1"
+
+local function YourZone()
+	local map = ns.PlayerPos()
+	if map and ns.CanPlace(map, 0.5, 0.5) then return map end
+	return nil, "pins can't go here."
+end
+
+-- The game's coordinates text under the minimap: found by what it shows and
+-- where (the frame it's in isn't the same in every version of the game).
+local function IsCoords(r)
+	if r:GetObjectType() ~= "FontString" or not r:IsVisible() then return false end
+	local text = r:GetText()
+	if type(text) ~= "string" or ns.IsSecret(text) or not text:match(COORDS_TEXT) then return false end
+	local x, y = r:GetCenter()
+	local mx, bottom = Minimap:GetCenter(), Minimap:GetBottom()
+	if not (x and mx and bottom) then return false end
+	local k = r:GetEffectiveScale() / Minimap:GetEffectiveScale()
+	x, y = x * k, y * k
+	return math.abs(x - mx) < Minimap:GetWidth() / 2 and y < bottom + 10 and y > bottom - 80
+end
+
+local function FindCoords(frame, depth)
+	local ok, regions = pcall(function() return { frame:GetRegions() } end)
+	if ok then
+		for _, r in ipairs(regions) do
+			local ok2, yes = pcall(IsCoords, r)
+			if ok2 and yes then return r end
+		end
+	end
+	if depth <= 0 then return nil end
+	local ok3, children = pcall(function() return { frame:GetChildren() } end)
+	if not ok3 then return nil end
+	for _, c in ipairs(children) do
+		local found = FindCoords(c, depth - 1)
+		if found then return found end
+	end
+	return nil
+end
+
+local function SearchCoords()
+	for _, root in ipairs({ MinimapCluster or false, Minimap:GetParent() or false, UIParent or false }) do
+		if root then
+			local found = FindCoords(root, root == UIParent and 2 or 4)
+			if found then return found end
+		end
+	end
+	return nil
+end
+
+local function SetupPaste()
+	if not ns.CreatePasteBox then return end
+	local parent = Minimap:GetParent() or Minimap
+	local button = CreateFrame("Button", nil, parent)
+	button:SetSize(PASTE_BUTTON, PASTE_BUTTON)
+	button:SetFrameLevel(Minimap:GetFrameLevel() + 10)
+	local icon = button:CreateTexture(nil, "ARTWORK")
+	icon:SetSize(PASTE_ICON, PASTE_ICON)
+	icon:SetPoint("CENTER")
+	local glow = button:CreateTexture(nil, "HIGHLIGHT")
+	glow:SetAllPoints(icon)
+	glow:SetBlendMode("ADD")
+	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(PIN_ATLAS) then
+		icon:SetAtlas(PIN_ATLAS)
+		glow:SetAtlas(PIN_ATLAS)
+	else
+		icon:SetTexture("Interface\\COMMON\\Indicator-Yellow")
+		glow:SetTexture("Interface\\COMMON\\Indicator-Yellow")
+	end
+	glow:SetAlpha(0.5)
+
+	local box = ns.CreatePasteBox(parent, PASTE_WIDTH, YourZone, "Pins drop in your zone.")
+	box:SetFrameStrata("HIGH")
+	box:Hide()
+
+	-- Placed at the end of the coordinates (kept there as they change width),
+	-- the box over them. Until they're found (or with them off): under the
+	-- minimap, where they'd be.
+	-- (Digits aren't all as wide: measured with the widest digit in every
+	-- place, so the button holds still as the numbers change.)
+	local coords, placedAt
+	local ruler = parent:CreateFontString(nil, "BACKGROUND")
+	ruler:SetAlpha(0) -- (never anchored: measures, never drawn)
+	local widest, rulerFont
+	local function Width()
+		local font, size, flags = coords:GetFont()
+		if not font then return coords:GetStringWidth() end
+		local id = font .. size .. (flags or "")
+		if id ~= rulerFont then
+			rulerFont, widest = id, "0"
+			ruler:SetFont(font, size, flags)
+			local most = 0
+			for d = 0, 9 do
+				ruler:SetText(tostring(d))
+				local w = ruler:GetStringWidth()
+				if w > most then most, widest = w, tostring(d) end
+			end
+		end
+		-- (every number as two digits at least: no jump under 10)
+		local sample = (coords:GetText() or ""):gsub("%d+", function(n) return #n < 2 and "0" .. n or n end, 1)
+		sample = sample:gsub("(,%s*)(%d)([^%d])", "%10%2%3"):gsub("(,%s*)(%d)$", "%10%2")
+		sample = sample:gsub("%d", widest)
+		ruler:SetText(sample)
+		return ruler:GetStringWidth()
+	end
+	local function Place()
+		local ok, w = false, 0
+		if coords then ok, w = pcall(Width) end
+		if not ok then w = coords and coords:GetStringWidth() or 0 end
+		local justify = coords and coords:GetJustifyH() or "CENTER"
+		local key = coords and (justify .. math.floor(w + 0.5)) or "none"
+		if key == placedAt then return end
+		placedAt = key
+		button:ClearAllPoints()
+		box:ClearAllPoints()
+		if not coords then
+			button:SetPoint("LEFT", Minimap, "BOTTOM", 28, -17)
+			box:SetPoint("CENTER", Minimap, "BOTTOM", 0, -17)
+		elseif justify == "LEFT" then
+			button:SetPoint("LEFT", coords, "LEFT", w + PASTE_GAP, 0)
+			box:SetPoint("CENTER", coords, "LEFT", w / 2, 0)
+		elseif justify == "RIGHT" then
+			button:SetPoint("LEFT", coords, "RIGHT", PASTE_GAP, 0)
+			box:SetPoint("CENTER", coords, "RIGHT", -w / 2, 0)
+		else
+			button:SetPoint("LEFT", coords, "CENTER", w / 2 + PASTE_GAP, 0)
+			box:SetPoint("CENTER", coords, "CENTER", 0, 0)
+		end
+	end
+	Place()
+	local tries, elapsed = 0, 1
+	button:SetScript("OnUpdate", function(_, dt)
+		elapsed = elapsed + dt
+		if elapsed < 0.25 then return end
+		elapsed = 0
+		if not coords and tries < 240 then -- (look for a minute, then stay put)
+			tries = tries + 1
+			if tries % 4 == 1 then coords = SearchCoords() end
+		end
+		Place()
+	end)
+	-- Done with it (pasted, Escape, a click elsewhere): out of the way.
+	local closed = 0
+	box:HookScript("OnEditFocusLost", function(self)
+		self:SetText("")
+		self:Hide()
+		closed = GetTime()
+	end)
+
+	button:SetScript("OnClick", function()
+		if box:IsShown() then
+			box:ClearFocus()
+		elseif GetTime() - closed > 0.2 then -- (not the click that just closed it)
+			box:Show()
+			box:SetFocus()
+		end
+	end)
+	button:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Paste coordinates", 1, 1, 1)
+		GameTooltip:AddLine("Click, then Ctrl+V. Pins drop in your zone.", nil, nil, nil, true)
+		GameTooltip:Show()
+	end)
+	button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
 local f = CreateFrame("Frame")
 f:RegisterEvent("PLAYER_LOGIN")
-f:SetScript("OnEvent", Setup)
+f:SetScript("OnEvent", function()
+	Setup()
+	local ok, err = pcall(SetupPaste)
+	if not ok and ns.debug then ns.Print("paste button: " .. tostring(err)) end
+end)
