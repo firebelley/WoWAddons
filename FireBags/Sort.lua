@@ -357,7 +357,7 @@ end
 local function Kept(r, where)
 	local Cat = ns.Categories
 	if not (where and Cat.Enabled(where)) then return false end
-	local id = ns.db.categoryItems[r.id]
+	local id = ns.cats.categoryItems[r.id]
 	if not id or id == Cat.GENERAL or id == Cat.JUNK then return false end
 	local c = Cat.Find(id)
 	return c ~= nil and c[where] and true or false
@@ -424,7 +424,7 @@ end
 local function CategoryOrder(where)
 	local Cat = ns.Categories
 	local order, n = { [Cat.GENERAL] = 0 }, 0
-	for _, c in ipairs(ns.db.categories) do
+	for _, c in ipairs(ns.cats.categories) do
 		if c[where] then
 			n = n + 1
 			order[c.id] = n

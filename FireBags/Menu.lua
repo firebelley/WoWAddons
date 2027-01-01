@@ -15,10 +15,13 @@ local INSET = 15 -- inside the dialog border
 
 local function RefreshInventory() ns.inventory:RequestRefresh() end
 local function CategoriesChanged() ns.Categories.Changed() end
-local function AnyCategories() return ns.db.categoriesBags or ns.db.categoriesBank end
+local function AnyCategories() return ns.cats.categoriesBags or ns.cats.categoriesBank end
 
--- What's in it, top to bottom. key: the ns.db setting; on: after it changes;
--- enabled: greyed out when it returns false.
+-- Where an entry's setting is saved: own = with this character's categories.
+local function StoreOf(entry) return entry.own and ns.cats or ns.db end
+
+-- What's in it, top to bottom. key: the setting (StoreOf); on: after it
+-- changes; enabled: greyed out when it returns false.
 local ENTRIES = {
 	{ head = "Bags" },
 	{ key = "sortOnOpen", label = "Sort when opened" },
@@ -27,12 +30,12 @@ local ENTRIES = {
 	{ key = "autoSellJunk", label = "Sell junk at vendors" },
 	{ key = "showKeyring", label = "Show the keyring", on = RefreshInventory },
 	{ head = "Categories" },
-	{ key = "categoriesBags", label = "List in bags", on = CategoriesChanged },
-	{ key = "categoriesBank", label = "List in bank", on = CategoriesChanged },
-	{ key = "categoryGroups", label = "Group All Items by category", on = CategoriesChanged, enabled = AnyCategories,
+	{ key = "categoriesBags", own = true, label = "List in bags", on = CategoriesChanged },
+	{ key = "categoriesBank", own = true, label = "List in bank", on = CategoriesChanged },
+	{ key = "categoryGroups", own = true, label = "Group All Items by category", on = CategoriesChanged, enabled = AnyCategories,
 		tip = "All Items shows each category in its own section." },
-	{ key = "collapseFree", label = "Collapse free slots", on = CategoriesChanged,
-		enabled = function() return AnyCategories() and ns.db.categoryGroups end,
+	{ key = "collapseFree", own = true, label = "Collapse free slots", on = CategoriesChanged,
+		enabled = function() return AnyCategories() and ns.cats.categoryGroups end,
 		tip = "In grouped All Items, General's empty slots are one tile showing how many.",
 		needs = "Turn on Group All Items by category first." },
 	{ head = "Windows" },
@@ -64,7 +67,7 @@ end
 
 local function Update()
 	for _, r in ipairs(rows) do
-		local on = ns.db[r.entry.key] and true or false
+		local on = StoreOf(r.entry)[r.entry.key] and true or false
 		local enabled = not r.entry.enabled or r.entry.enabled()
 		r.check:SetShown(on)
 		r:SetEnabled(enabled)
@@ -98,8 +101,9 @@ local function CheckRow(entry, y)
 	r.text:SetText(entry.label)
 
 	r:SetScript("OnClick", function()
-		ns.db[entry.key] = not ns.db[entry.key]
-		PlaySound(ns.db[entry.key] and (SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or 856)
+		local store = StoreOf(entry)
+		store[entry.key] = not store[entry.key]
+		PlaySound(store[entry.key] and (SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or 856)
 			or (SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF or 857))
 		if entry.on then ns.SafeCall(entry.on) end
 		Update()

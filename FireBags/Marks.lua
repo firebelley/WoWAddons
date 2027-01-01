@@ -355,7 +355,7 @@ end
 
 -- Gear dragged into a category by item ID (before it was by piece): the pieces in your bags now keep it.
 local function MoveCategoryItems()
-	local items = ns.db.categoryItems
+	local items = ns.cats.categoryItems
 	if not items then return end
 	local any = false
 	for _, bag in ipairs(ns.GetInventoryBagIDs()) do

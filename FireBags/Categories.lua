@@ -20,11 +20,14 @@
 -- keeps the slots it showed (an item used up or moved doesn't make the rest
 -- jump under the cursor); it's redone once both are done.
 --
--- Saved (all characters): db.categories = { { id, name, bags, bank }, ... }
--- in order; db.categoryRules["<class>"] / ["<class>:<subclass>"] = id (or
--- "general"); db.categoryItems[itemID] = id (or "general"), from dragging.
--- Gear (weapons, armor) is dragged in by the piece, not every copy of it
--- (Marks.lua, per character).
+-- Each character has their own setup, ns.cats (saved in their
+-- FireBagsDB.chars entry, as categorySetup): categories = { { id, name, bags,
+-- bank }, ... } in order; categoryRules["<class>"] / ["<class>:<subclass>"] =
+-- id (or "general"); categoryItems[itemID] = id (or "general"), from
+-- dragging; and the options on the Categories page. Gear (weapons, armor) is
+-- dragged in by the piece, not every copy of it (Marks.lua).
+-- It was one setup for the whole account before: that one, still in
+-- FireBagsDB itself, is only what a new character starts with.
 local _, ns = ...
 local API = ns.API
 
@@ -36,6 +39,24 @@ Cat.GENERAL, Cat.JUNK = GENERAL, JUNK
 
 local issecret = issecretvalue or function() return false end
 
+local SETUP = { "categories", "categoryRules", "categoryItems", "nextCategory", "categoriesBags",
+	"categoriesBank", "categoryGroups", "collapseFree", "sidebarCollapsed" }
+
+local function Copy(v)
+	if type(v) ~= "table" then return v end
+	local t = {}
+	for k, x in pairs(v) do t[k] = Copy(x) end
+	return t
+end
+
+-- A character without a setup of their own gets a copy of the account's.
+local function GiveSetup(db, char)
+	if char.categorySetup then return end
+	local setup = {}
+	for _, key in ipairs(SETUP) do setup[key] = Copy(db[key]) end
+	char.categorySetup = setup
+end
+
 function Cat.Init(db)
 	if not db.categories then
 		db.categories = { { id = "reagents", name = "Reagents", bags = true, bank = true } }
@@ -44,21 +65,30 @@ function Cat.Init(db)
 	db.categoryRules = db.categoryRules or {}
 	db.categoryItems = db.categoryItems or {}
 	db.nextCategory = db.nextCategory or 1
+	for _, char in pairs(db.chars) do GiveSetup(db, char) end
 end
+
+ns.On("PLAYER_LOGIN", function()
+	local key = ns.CharacterKey()
+	local char = ns.db.chars[key] or {}
+	ns.db.chars[key] = char
+	GiveSetup(ns.db, char)
+	ns.cats = char.categorySetup
+end)
 
 -- where: "bags" or "bank"
 function Cat.Enabled(where)
-	return ns.db and ns.db[where == "bank" and "categoriesBank" or "categoriesBags"] or false
+	return ns.cats and ns.cats[where == "bank" and "categoriesBank" or "categoriesBags"] or false
 end
 
 -- All Items grouped by category in that window (then the bank's tabs are one
 -- grid: Separate Tabs is off, Bags.lua).
 function Cat.Grouped(where)
-	return Cat.Enabled(where) and ns.db.categoryGroups or false
+	return Cat.Enabled(where) and ns.cats.categoryGroups or false
 end
 
 function Cat.Find(id)
-	for i, c in ipairs(ns.db.categories) do
+	for i, c in ipairs(ns.cats.categories) do
 		if c.id == id then return c, i end
 	end
 end
@@ -81,7 +111,7 @@ function Cat.RuleOf(itemID)
 	if id then return id end
 	local classID, subClassID = select(6, API.GetItemInfoInstant(itemID))
 	if classID then
-		local rules = ns.db.categoryRules
+		local rules = ns.cats.categoryRules
 		id = rules[classID .. ":" .. (subClassID or 0)] or rules[tostring(classID)]
 	end
 	id = id or GENERAL
@@ -95,7 +125,7 @@ end
 function Cat.Of(itemID, where, bag, slot, cached)
 	if not itemID then return GENERAL end
 	local id = ns.Marks.PieceCategory(itemID, bag, slot, cached)
-		or ns.db.categoryItems[itemID] or Cat.RuleOf(itemID)
+		or ns.cats.categoryItems[itemID] or Cat.RuleOf(itemID)
 	if id == GENERAL then return GENERAL end
 	local c = Cat.Find(id)
 	if not (c and c[where]) then return GENERAL end
@@ -214,7 +244,7 @@ local function Group(window, sections, where, slotCat, hold, cached)
 	Section(GENERAL)
 
 	local assigned, shown, free = {}, {}, {}
-	local collapse = ns.db.collapseFree
+	local collapse = ns.cats.collapseFree
 	local wasShown = hold and window.fbGroupShown
 	for _, s in ipairs(pool) do
 		for _, entry in ipairs(s.bags) do
@@ -280,7 +310,7 @@ local function Group(window, sections, where, slotCat, hold, cached)
 	window.fbGroupKeys, window.fbGroupShown = assigned, shown
 
 	local result = { byId[GENERAL] }
-	for _, c in ipairs(ns.db.categories) do
+	for _, c in ipairs(ns.cats.categories) do
 		if c[where] then
 			-- (Always shown: even empty, to drop items on.)
 			if not byId[c.id] and c.always then Section(c.id).alwaysShow = true end
@@ -318,7 +348,7 @@ function Cat.View(window, sections, where, itemAt, cached)
 	end
 
 	local filter = window.fbFilter or ALL
-	local grouping = filter == ALL and ns.db.categoryGroups
+	local grouping = filter == ALL and ns.cats.categoryGroups
 	local counts, icons = {}, {}
 	local matched, pins = {}, {}
 	local slotCat = grouping and {} or nil -- ["bag:slot"] = category; false: can't be read
@@ -423,7 +453,7 @@ function Cat.Put(itemID, target, link, bag, slot)
 		if Marks.IsPinned(itemID, bag, slot) then Marks.SetPinned(itemID, bag, slot, false) end
 		target = GENERAL
 	end
-	local items = ns.db.categoryItems
+	local items = ns.cats.categoryItems
 	local own = Cat.RuleOf(itemID) ~= target and target or nil
 	if Marks.IsGear(itemID) then
 		items[itemID] = nil
@@ -531,13 +561,13 @@ local function DropTip(id)
 end
 
 local function Collapsed(where)
-	local t = ns.db.sidebarCollapsed
+	local t = ns.cats.sidebarCollapsed
 	return t and t[where] or false
 end
 
 local function SetCollapsed(window, on)
-	ns.db.sidebarCollapsed = ns.db.sidebarCollapsed or {}
-	ns.db.sidebarCollapsed[window.catWhere] = on or nil
+	ns.cats.sidebarCollapsed = ns.cats.sidebarCollapsed or {}
+	ns.cats.sidebarCollapsed[window.catWhere] = on or nil
 	window:RequestRefresh()
 end
 
@@ -674,7 +704,7 @@ function UpdateSidebar(window, where, counts, icons, hold)
 	if (counts[RECENT] or 0) > 0 then ids[#ids + 1] = RECENT end
 	local firstCategory = #ids + 1
 	-- Every category (shown in this window), empty or not: something to drop on.
-	for _, c in ipairs(ns.db.categories) do
+	for _, c in ipairs(ns.cats.categories) do
 		if c[where] then ids[#ids + 1] = c.id end
 	end
 	ids[#ids + 1] = JUNK

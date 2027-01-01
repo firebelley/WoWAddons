@@ -18,7 +18,8 @@ local DEFAULTS = {
 	redUnusable = true,  -- tint items you can't use red
 	autoSellJunk = true, -- sell junk (and items marked as junk) when a vendor opens
 	sortOnOpen = false,  -- sort your bags each time the bag window opens
-	categoriesBags = false, -- group the bag window's slots into categories (Categories.lua)
+	-- (These four are what a new character starts with: each has their own, Categories.lua.)
+	categoriesBags = false, -- group the bag window's slots into categories
 	categoriesBank = false, -- ...and the bank window's
 	categoryGroups = false, -- All Items: each category in its own titled section (Categories.lua)
 	collapseFree = false,   -- ...with General's empty slots as one tile saying how many

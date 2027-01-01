@@ -54,7 +54,7 @@ end
 ---------------------------------------------------------------------------
 -- Rules: who has a type
 ---------------------------------------------------------------------------
-local function Rules() return ns.db.categoryRules end
+local function Rules() return ns.cats.categoryRules end
 
 local function ClassOwner(c) return Rules()[tostring(c)] or GENERAL end
 
@@ -90,14 +90,14 @@ end
 
 local function DraggedCount(id)
 	local n = 0
-	for _, v in pairs(ns.db.categoryItems) do
+	for _, v in pairs(ns.cats.categoryItems) do
 		if v == id then n = n + 1 end
 	end
 	return n + ns.Marks.PiecesIn(id)
 end
 
 local function ClearDragged(id)
-	local items = ns.db.categoryItems
+	local items = ns.cats.categoryItems
 	for k, v in pairs(items) do
 		if v == id then items[k] = nil end
 	end
@@ -141,22 +141,22 @@ local function Build(parent)
 
 	local function SetMode(key)
 		return function(on)
-			ns.db[key] = on
+			ns.cats[key] = on
 			Cat.Changed()
 		end
 	end
 	local bagsBox = Checkbox("Categories list in your bags",
 		"A list on the left of the bag window: click a category to see only its items.", 16, -46,
-		function() return ns.db.categoriesBags end, SetMode("categoriesBags"))
+		function() return ns.cats.categoriesBags end, SetMode("categoriesBags"))
 	local bankBox = Checkbox("Categories list in your bank",
 		"The same, in the bank window.", 16, -72,
-		function() return ns.db.categoriesBank end, SetMode("categoriesBank"))
+		function() return ns.cats.categoriesBank end, SetMode("categoriesBank"))
 	local groupBox = Checkbox("Group All Items by category",
 		"All Items shows each category in its own section, with empty slots under General.", 300, -46,
-		function() return ns.db.categoryGroups end, SetMode("categoryGroups"))
+		function() return ns.cats.categoryGroups end, SetMode("categoryGroups"))
 	local freeBox = Checkbox("Collapse free slots",
 		"In grouped All Items, General's empty slots are one tile showing how many.", 300, -72,
-		function() return ns.db.collapseFree end, SetMode("collapseFree"))
+		function() return ns.cats.collapseFree end, SetMode("collapseFree"))
 
 	local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	hint:SetPoint("TOPLEFT", 20, -104)
@@ -216,10 +216,10 @@ local function Build(parent)
 
 	local nameBox -- (right side)
 	local addButton = Button("Add", 80, function()
-		if #ns.db.categories >= MAX_CATEGORIES then return end
-		local id = "c" .. ns.db.nextCategory
-		ns.db.nextCategory = ns.db.nextCategory + 1
-		table.insert(ns.db.categories, { id = id, name = "New Category", bags = true, bank = true })
+		if #ns.cats.categories >= MAX_CATEGORIES then return end
+		local id = "c" .. ns.cats.nextCategory
+		ns.cats.nextCategory = ns.cats.nextCategory + 1
+		table.insert(ns.cats.categories, { id = id, name = "New Category", bags = true, bank = true })
 		selected = id
 		Cat.Changed()
 		Redraw()
@@ -245,12 +245,12 @@ local function Build(parent)
 		end
 		deleteArmed = nil
 		deleteButton:SetText("Delete")
-		table.remove(ns.db.categories, i)
-		for k, v in pairs(ns.db.categoryRules) do
-			if v == c.id then ns.db.categoryRules[k] = nil end
+		table.remove(ns.cats.categories, i)
+		for k, v in pairs(ns.cats.categoryRules) do
+			if v == c.id then ns.cats.categoryRules[k] = nil end
 		end
-		for k, v in pairs(ns.db.categoryItems) do
-			if v == c.id then ns.db.categoryItems[k] = nil end
+		for k, v in pairs(ns.cats.categoryItems) do
+			if v == c.id then ns.cats.categoryItems[k] = nil end
 		end
 		ns.Marks.PiecesIn(c.id, true)
 		selected = GENERAL
@@ -260,7 +260,7 @@ local function Build(parent)
 	deleteButton:SetPoint("LEFT", addButton, "RIGHT", 10, 0)
 
 	local function Move(delta)
-		local list = ns.db.categories
+		local list = ns.cats.categories
 		local _, i = Cat.Find(selected)
 		if not i then return end
 		local j = i + delta
@@ -444,14 +444,14 @@ local function Build(parent)
 	end
 
 	function Redraw()
-		bagsBox:SetChecked(ns.db.categoriesBags and true or false)
-		bankBox:SetChecked(ns.db.categoriesBank and true or false)
-		groupBox:SetChecked(ns.db.categoryGroups and true or false)
-		freeBox:SetChecked(ns.db.collapseFree and true or false)
+		bagsBox:SetChecked(ns.cats.categoriesBags and true or false)
+		bankBox:SetChecked(ns.cats.categoriesBank and true or false)
+		groupBox:SetChecked(ns.cats.categoryGroups and true or false)
+		freeBox:SetChecked(ns.cats.collapseFree and true or false)
 
 		-- The list: General, yours, Junk.
 		local ids = { GENERAL }
-		for _, c in ipairs(ns.db.categories) do table.insert(ids, c.id) end
+		for _, c in ipairs(ns.cats.categories) do table.insert(ids, c.id) end
 		table.insert(ids, JUNK)
 		for i, id in ipairs(ids) do
 			local r = ListRow(i)
@@ -464,10 +464,10 @@ local function Build(parent)
 		for i = #ids + 1, #listRows do listRows[i]:Hide() end
 
 		local c, index = Cat.Find(selected)
-		addButton:SetEnabled(#ns.db.categories < MAX_CATEGORIES)
+		addButton:SetEnabled(#ns.cats.categories < MAX_CATEGORIES)
 		deleteButton:SetEnabled(c ~= nil)
 		upButton:SetEnabled(index ~= nil and index > 1)
-		downButton:SetEnabled(index ~= nil and index < #ns.db.categories)
+		downButton:SetEnabled(index ~= nil and index < #ns.cats.categories)
 
 		local own = c ~= nil
 		nameBox:SetShown(own)
